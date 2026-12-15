@@ -27,7 +27,9 @@ internal sealed class PairForm : Form
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         Padding = new Padding(24);
-        Font = new Font("Segoe UI", 10f);
+        Font = Theme.Body;
+        BackColor = Theme.Background;
+        ForeColor = Theme.Foreground;
 
         var layout = new FlowLayoutPanel
         {
@@ -36,20 +38,23 @@ internal sealed class PairForm : Form
             WrapContents = false,
             Dock = DockStyle.Fill,
         };
-        layout.Controls.Add(new Label { Text = "On the handheld, enter this code when PocketHub asks for it:", AutoSize = true });
+        layout.Controls.Add(Theme.Text("PAIR A HANDHELD", Theme.Caps, Theme.Secondary));
+        layout.Controls.Add(Theme.Text("On the handheld, enter this code when PocketHub asks for it:"));
         layout.Controls.Add(new Label
         {
             Text = $"{code[..3]} {code[3..]}",
             AutoSize = true,
-            Font = new Font("Segoe UI", 36f, FontStyle.Bold),
+            Font = new Font("Segoe UI Semibold", 40f),
+            ForeColor = Theme.Accent,
             Margin = new Padding(0, 12, 0, 12),
         });
-        layout.Controls.Add(new Label { Text = "PC addresses for the handheld:", AutoSize = true });
+        layout.Controls.Add(Theme.Text("PC addresses for the handheld:", color: Theme.Muted));
         foreach (var line in AddressLines(port))
-            layout.Controls.Add(new Label { Text = line, AutoSize = true, Font = new Font("Consolas", 10f) });
-        _expires = new Label { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(0, 12, 0, 12) };
+            layout.Controls.Add(Theme.Text(line, new Font("Consolas", 10f)));
+        _expires = Theme.Text(color: Theme.Muted);
+        _expires.Margin = new Padding(0, 12, 0, 12);
         layout.Controls.Add(_expires);
-        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+        var cancel = new PillButton("Cancel") { DialogResult = DialogResult.Cancel };
         layout.Controls.Add(cancel);
         CancelButton = cancel;
         Controls.Add(layout);
@@ -58,6 +63,12 @@ internal sealed class PairForm : Form
         _timer.Tick += (_, _) => UpdateCountdown();
         _timer.Start();
         UpdateCountdown();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Theme.DarkTitleBar(this);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

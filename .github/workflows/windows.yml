@@ -46,6 +46,27 @@ jobs:
           $p = Start-Process -FilePath artifacts/PocketHubPc/PocketHubPc.exe -ArgumentList '--apollo-hook','start' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "hook exited $($p.ExitCode)" }
 
+      - name: Screenshot the window
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath artifacts/PocketHubPc/PocketHubPc.exe -PassThru
+          Start-Sleep -Seconds 8
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          $bitmap.Save("screenshots/window.png")
+          if ($app.HasExited) { throw "PocketHub PC exited on start (code $($app.ExitCode))" }
+          Stop-Process -Id $app.Id -Force
+          Get-Content "$env:LOCALAPPDATA/PocketHub/PC/pockethub-pc.log" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/
+
       - name: Zip
         shell: pwsh
         run: |
