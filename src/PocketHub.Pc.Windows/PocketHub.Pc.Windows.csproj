@@ -12,6 +12,7 @@
     <AssemblyName>PocketHubPc</AssemblyName>
     <RootNamespace>PocketHub.Pc.Windows</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Product>PocketHub PC</Product>
     <Version>0.1.0</Version>
   </PropertyGroup>
