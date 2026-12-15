@@ -1,0 +1,163 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace PocketHub.Pc;
+
+/// <summary>Everything the app keeps between runs. Stored as JSON next to the user's app data.</summary>
+public sealed record PcSettings
+{
+    public const int CurrentSchema = 1;
+
+    public int Schema { get; init; } = CurrentSchema;
+
+    /// <summary>Port of the PocketHub API the handheld talks to.</summary>
+    public int Port { get; init; } = 47880;
+
+    public SolCompatSettings SolCompat { get; init; } = new();
+    public AutoSleepSettings AutoSleep { get; init; } = new();
+    public ApolloSettings Apollo { get; init; } = new();
+
+    /// <summary>Handhelds paired with this PC. Only token hashes are kept.</summary>
+    public IReadOnlyList<PairedDevice> Devices { get; init; } = [];
+
+    /// <summary>Shared secret between the tray app and the Apollo hook command, both run by this user.</summary>
+    public string HookSecret { get; init; } = "";
+
+    /// <summary>Fills in secrets that are still empty, so a fresh install is usable without setup.</summary>
+    public PcSettings WithGeneratedSecrets()
+    {
+        var result = this;
+        if (string.IsNullOrEmpty(result.HookSecret))
+            result = result with { HookSecret = Secrets.NewToken() };
+        if (string.IsNullOrEmpty(result.SolCompat.Password))
+            result = result with { SolCompat = result.SolCompat with { Password = Secrets.NewToken(16) } };
+        return result;
+    }
+}
+
+/// <summary>
+/// Answers UpSnap's Sleep-On-LAN call (GET /sleep?format=JSON) so UpSnap's Sleep button works without sol.exe.
+/// Off by default; when on it always requires HTTP Basic credentials.
+/// </summary>
+public sealed record SolCompatSettings
+{
+    public bool Enabled { get; init; }
+    public int Port { get; init; } = 8009;
+    public string User { get; init; } = "upsnap";
+    public string Password { get; init; } = "";
+}
+
+public sealed record AutoSleepSettings
+{
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>Minutes after a stream ends, with nobody using the PC, before it sleeps.</summary>
+    public int IdleMinutes { get; init; } = 20;
+}
+
+public sealed record ApolloSettings
+{
+    public string ServiceName { get; init; } = "ApolloService";
+    public string ServerInfoUrl { get; init; } = "http://127.0.0.1:47989/serverinfo";
+    public bool WatchdogEnabled { get; init; } = true;
+}
+
+public sealed record PairedDevice
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public required string TokenSha256 { get; init; }
+    public required DateTimeOffset PairedAt { get; init; }
+}
+
+public static class Secrets
+{
+    /// <summary>A random token written as lower-case hex.</summary>
+    public static string NewToken(int bytes = 32) => Convert.ToHexString(RandomNumberGenerator.GetBytes(bytes)).ToLowerInvariant();
+
+    public static string Sha256Hex(string value) =>
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+
+    public static bool FixedTimeEquals(string a, string b) =>
+        CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(a), System.Text.Encoding.UTF8.GetBytes(b));
+}
+
+/// <summary>Loads and saves <see cref="PcSettings"/> atomically. Thread safe.</summary>
+public sealed class SettingsStore
+{
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+    };
+
+    private readonly string _path;
+    private readonly object _gate = new();
+    private PcSettings _current;
+
+    public SettingsStore(string path)
+    {
+        _path = path;
+        _current = Load(path).WithGeneratedSecrets();
+        Save(_current);
+    }
+
+    public string Path => _path;
+
+    public PcSettings Current
+    {
+        get { lock (_gate) return _current; }
+    }
+
+    public event Action<PcSettings>? Changed;
+
+    public PcSettings Update(Func<PcSettings, PcSettings> change)
+    {
+        PcSettings next;
+        lock (_gate)
+        {
+            next = change(_current);
+            Save(next);
+            _current = next;
+        }
+        Changed?.Invoke(next);
+        return next;
+    }
+
+    /// <summary>Reads settings without writing anything, for the short-lived hook command.</summary>
+    public static PcSettings Peek(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? JsonSerializer.Deserialize<PcSettings>(File.ReadAllText(path), Json) ?? new PcSettings() : new PcSettings();
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return new PcSettings();
+        }
+    }
+
+    private static PcSettings Load(string path)
+    {
+        if (!File.Exists(path)) return new PcSettings();
+        try
+        {
+            return JsonSerializer.Deserialize<PcSettings>(File.ReadAllText(path), Json) ?? new PcSettings();
+        }
+        catch (JsonException)
+        {
+            // Keep the broken file for inspection and start clean rather than refusing to run.
+            File.Copy(path, path + ".broken", overwrite: true);
+            return new PcSettings();
+        }
+    }
+
+    private void Save(PcSettings settings)
+    {
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
+        var temp = _path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(settings, Json));
+        File.Move(temp, _path, overwrite: true);
+    }
+}
