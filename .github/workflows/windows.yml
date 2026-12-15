@@ -58,6 +58,8 @@ jobs:
           $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
           New-Item -ItemType Directory -Force screenshots | Out-Null
           $bitmap.Save("screenshots/window.png")
+          # Also print it to the log, for reviewers who can read logs but not download artifacts.
+          "SCREENSHOT-BASE64:" + [Convert]::ToBase64String([IO.File]::ReadAllBytes("screenshots/window.png"))
           if ($app.HasExited) { throw "PocketHub PC exited on start (code $($app.ExitCode))" }
           Stop-Process -Id $app.Id -Force
           Get-Content "$env:LOCALAPPDATA/PocketHub/PC/pockethub-pc.log" -ErrorAction SilentlyContinue
