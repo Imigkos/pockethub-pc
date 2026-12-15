@@ -1,0 +1,87 @@
+namespace PocketHub.Pc.Windows;
+
+internal static class AppPaths
+{
+    public static string Folder { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PocketHub", "PC");
+
+    public static string Settings => Path.Combine(Folder, "settings.json");
+    public static string Log => Path.Combine(Folder, "pockethub-pc.log");
+}
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        var log = new FileLog(AppPaths.Log);
+        var command = args.Length > 0 ? args[0] : "";
+
+        if (command == ApolloHooks.HookArgument)
+        {
+            // Run by Apollo around each stream. Never fail: a failing prep command would block the game.
+            try
+            {
+                var settings = SettingsStore.Peek(AppPaths.Settings);
+                HookClient.SendAsync(settings, args.ElementAtOrDefault(1), Environment.GetEnvironmentVariable).GetAwaiter().GetResult();
+            }
+            catch (Exception e)
+            {
+                log.Write("warn", "hook", e.Message);
+            }
+            return 0;
+        }
+
+        if (command == WindowsSetup.SetupArgument)
+            return WindowsSetup.SetupCommand(args, log.Info);
+
+        if (command == "--remove-task")
+            return WindowsSetup.RemoveTask() ? 0 : 1;
+
+        using var single = TryOwnSingleInstance();
+        if (single is null) return 0;
+
+        ApplicationConfiguration.Initialize();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) =>
+        {
+            log.Write("error", "ui", e.Exception.ToString());
+            MessageBox.Show($"Something went wrong:\n{e.Exception.Message}\n\nDetails are in {log.Path}",
+                "PocketHub PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Write("error", "app", e.ExceptionObject.ToString() ?? "");
+
+        var minimized = args.Contains(WindowsSetup.MinimizedArgument) && !WindowsSetup.TakeShowWindowMarker();
+        using var app = new TrayApp(log, minimized);
+        Application.Run(app);
+        single.ReleaseMutex();
+        return 0;
+    }
+
+    /// <summary>
+    /// One tray app per user session. Waits a few seconds for a copy that is handing over (for example to the
+    /// elevated copy that Start with Windows launches). Returns null when another copy keeps running.
+    /// </summary>
+    private static Mutex? TryOwnSingleInstance()
+    {
+        Mutex mutex;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: false, @"Local\PocketHubPc");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null; // An elevated copy owns it.
+        }
+        try
+        {
+            if (mutex.WaitOne(TimeSpan.FromSeconds(10))) return mutex;
+        }
+        catch (AbandonedMutexException)
+        {
+            return mutex; // The previous copy exited without releasing it; we own it now.
+        }
+        mutex.Dispose();
+        return null;
+    }
+}

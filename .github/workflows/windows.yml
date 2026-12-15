@@ -1,0 +1,118 @@
+name: Windows
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      VERSION: 0.1.${{ github.run_number }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Test
+        run: dotnet test tests/PocketHub.Pc.Core.Tests -c Release --logger "console;verbosity=normal"
+
+      - name: Build the tray app
+        run: dotnet build src/PocketHub.Pc.Windows -c Release -p:Version=${{ env.VERSION }}
+
+      - name: Publish a single exe
+        run: >
+          dotnet publish src/PocketHub.Pc.Windows -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none -p:Version=${{ env.VERSION }} -o artifacts/PocketHubPc
+
+      - name: Smoke test the hook command
+        shell: pwsh
+        run: |
+          # With no tray app running, the hook must still exit 0 so Apollo never blocks a launch.
+          $p = Start-Process -FilePath artifacts/PocketHubPc/PocketHubPc.exe -ArgumentList '--apollo-hook','start' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "hook exited $($p.ExitCode)" }
+
+      - name: Screenshot the window
+        shell: pwsh
+        run: |
+          $app = Start-Process -FilePath artifacts/PocketHubPc/PocketHubPc.exe -PassThru
+          Start-Sleep -Seconds 8
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          $bitmap.Save("screenshots/window.png")
+          # Also print it to the log, for reviewers who can read logs but not download artifacts.
+          "SCREENSHOT-BASE64:" + [Convert]::ToBase64String([IO.File]::ReadAllBytes("screenshots/window.png"))
+          if ($app.HasExited) { throw "PocketHub PC exited on start (code $($app.ExitCode))" }
+          Stop-Process -Id $app.Id -Force
+          Get-Content "$env:LOCALAPPDATA/PocketHub/PC/pockethub-pc.log" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          Copy-Item README.md artifacts/PocketHubPc/
+          Compress-Archive -Path artifacts/PocketHubPc/* -DestinationPath artifacts/PocketHubPc-${{ env.VERSION }}-win-x64.zip
+          (Get-FileHash artifacts/PocketHubPc-${{ env.VERSION }}-win-x64.zip -Algorithm SHA256).Hash.ToLower() | Out-File -Encoding ascii artifacts/sha256.txt
+          # The in-app updater (through hserver's bridge) downloads the exe and checks it against release.json.
+          Copy-Item artifacts/PocketHubPc/PocketHubPc.exe artifacts/PocketHubPc.exe
+          $exe = Get-Item artifacts/PocketHubPc.exe
+          $manifest = [ordered]@{
+            schemaVersion = 1
+            product = 'pockethub-pc'
+            version = $env:VERSION
+            size = $exe.Length
+            sha256 = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          }
+          $manifest | ConvertTo-Json -Compress | Out-File -Encoding ascii artifacts/release.json
+          Get-Content artifacts/release.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketHubPc-${{ env.VERSION }}
+          path: |
+            artifacts/*.zip
+            artifacts/sha256.txt
+            artifacts/PocketHubPc.exe
+            artifacts/release.json
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: 0.1.${{ github.run_number }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PocketHubPc-${{ env.VERSION }}
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "pc-v${VERSION}" PocketHubPc-${VERSION}-win-x64.zip PocketHubPc.exe release.json
+          --repo "${{ github.repository }}" --target "${{ github.sha }}"
+          --title "PocketHub PC ${VERSION}" --notes "SHA-256: $(cat sha256.txt)"
