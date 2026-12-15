@@ -74,20 +74,66 @@ internal sealed class WindowsApolloService : IApolloService
         service.Start();
     }
 
-    /// <summary>Apollo's install folder, from the service's registered program path.</summary>
-    public string? InstallFolder()
+    /// <summary>
+    /// Apollo's sunshine.conf. Looks next to the running Sunshine.exe first, then at the service's program path,
+    /// then in Program Files. Returns null when none of them has a config folder.
+    /// </summary>
+    public string? ConfigFile()
+    {
+        foreach (var folder in CandidateFolders())
+        {
+            var config = Path.Combine(folder, "config");
+            if (Directory.Exists(config)) return Path.Combine(config, "sunshine.conf");
+        }
+        return null;
+    }
+
+    private IEnumerable<string> CandidateFolders()
+    {
+        foreach (var process in Process.GetProcessesByName("sunshine"))
+        {
+            string? path = null;
+            try
+            {
+                path = process.MainModule?.FileName;
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                // Needs administrator rights; fall through to the other places.
+            }
+            finally
+            {
+                process.Dispose();
+            }
+            if (Path.GetDirectoryName(path) is { } dir) yield return dir;
+        }
+
+        if (ServiceFolder() is { } serviceFolder) yield return serviceFolder;
+        yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Apollo");
+    }
+
+    /// <summary>The folder of the service's program, one level up from its tools folder.</summary>
+    private string? ServiceFolder()
     {
         using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{_serviceName()}");
         if (key?.GetValue("ImagePath") is not string imagePath) return null;
-        var exe = imagePath.Trim();
-        exe = exe.StartsWith('"') ? exe[1..exe.IndexOf('"', 1)] : exe.Split(' ')[0];
-        var folder = Path.GetDirectoryName(Environment.ExpandEnvironmentVariables(exe));
-        // The service program lives in <Apollo>\tools.
+        var exe = ProgramPath(Environment.ExpandEnvironmentVariables(imagePath));
+        var folder = Path.GetDirectoryName(exe);
         if (folder is not null && string.Equals(Path.GetFileName(folder), "tools", StringComparison.OrdinalIgnoreCase))
             folder = Path.GetDirectoryName(folder);
         return folder;
     }
 
-    public string ConfigFile() =>
-        Path.Combine(InstallFolder() ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Apollo"), "config", "sunshine.conf");
+    /// <summary>The program in a service command line, quoted or not (unquoted paths may contain spaces).</summary>
+    internal static string ProgramPath(string commandLine)
+    {
+        var text = commandLine.Trim();
+        if (text.StartsWith('"'))
+        {
+            var end = text.IndexOf('"', 1);
+            return end > 1 ? text[1..end] : text.Trim('"');
+        }
+        var exe = text.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+        return exe > 0 ? text[..(exe + 4)] : text;
+    }
 }

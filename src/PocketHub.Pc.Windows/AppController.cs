@@ -204,7 +204,7 @@ internal sealed class AppController : IDisposable
         try
         {
             var file = Apollo.ConfigFile();
-            return File.Exists(file) && ApolloHooks.IsInstalled(File.ReadAllText(file), WindowsSetup.ExePath);
+            return file is not null && File.Exists(file) && ApolloHooks.IsInstalled(File.ReadAllText(file), WindowsSetup.ExePath);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or System.Text.Json.JsonException)
         {
@@ -218,6 +218,8 @@ internal sealed class AppController : IDisposable
         if (!WindowsSetup.IsElevated)
             return "Changing Apollo's settings needs PocketHub PC running as administrator. Turn on Start with Windows, then use Restart as administrator.";
         var file = Apollo.ConfigFile();
+        if (file is null)
+            return "Couldn't find Apollo's config folder. Is Apollo installed, and is it running?";
         try
         {
             var config = File.Exists(file) ? File.ReadAllText(file) : "";
