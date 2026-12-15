@@ -1,6 +1,6 @@
 # PocketHub PC
 
-A small Windows tray app that pairs with **PocketHub Stream** on the handheld. It:
+A small Windows app that pairs with **PocketHub Stream** on the handheld. It:
 
 - puts the PC to sleep when the handheld (or UpSnap's Sleep button) asks, and answers before it sleeps,
 - reports PC status: Apollo ready or not, and which game is being streamed,
