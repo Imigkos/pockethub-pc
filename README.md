@@ -7,16 +7,16 @@ A small Windows tray app that pairs with **PocketHub Stream** on the handheld. I
 - restarts Apollo when it stops answering,
 - sleeps the PC when a stream has ended and nobody has used the PC for a while.
 
-There is no window: just an icon in the notification area (bottom right). Waking the PC stays with UpSnap's Wake-on-LAN, because a sleeping PC can't answer.
+It is a normal Windows app with one window. Minimizing or closing the window sends it to the notification area (bottom right), where it keeps running; right-click the tray icon to quit. When it starts with Windows it opens straight into the tray. Waking the PC stays with UpSnap's Wake-on-LAN, because a sleeping PC can't answer.
 
 It only answers on LAN, link-local and Tailscale addresses, and everything except `/v1/health` needs a token that the handheld gets by pairing.
 
 ## Install
 
 1. Download `PocketHubPc-<version>-win-x64.zip` from the latest release (or from the latest run of the **Windows** workflow), and unzip it to a folder that stays, for example `%LOCALAPPDATA%\Programs\PocketHub PC`.
-2. Run `PocketHubPc.exe`. The PocketHub icon appears in the tray.
-3. Right-click it and choose **Start with Windows**. Windows asks for permission once. This adds a logon task that starts PocketHub PC elevated (so it can restart Apollo) without asking again, and a firewall rule for LAN and Tailscale.
-4. Choose **Connect to Apollo…**. PocketHub adds its commands to Apollo's *global prep* and *state* commands (keeping yours, with a backup of `sunshine.conf`) and restarts Apollo. From then on Apollo tells PocketHub when a stream starts, pauses, resumes and stops.
+2. Run `PocketHubPc.exe`. The PocketHub PC window opens.
+3. Tick **Start with Windows**. Windows asks for permission once. This adds a logon task that starts PocketHub PC as administrator (so it can restart Apollo), in the tray, without asking again, plus a firewall rule for LAN and Tailscale. Then click **Restart as administrator** (or sign out and in).
+4. Click **Connect to Apollo**. PocketHub adds its commands to Apollo's *global prep* and *state* commands (keeping yours, with a backup of `sunshine.conf`) and restarts Apollo. From then on Apollo tells PocketHub when a stream starts, pauses, resumes and stops.
 5. Choose **Pair a handheld…** and enter the code on the handheld.
 
 If you move the folder, choose **Start with Windows** and **Connect to Apollo** again.
@@ -25,22 +25,23 @@ If you move the folder, choose **Start with Windows** and **Connect to Apollo** 
 
 UpSnap's Sleep button calls `http://<PC>:<port>/sleep?format=JSON`. PocketHub can answer that:
 
-1. In the tray menu, open **UpSnap Sleep button (replaces SOL)** and turn it **On**. It listens on port 8009 with user `upsnap` and a random password (**Copy password**).
+1. In the window, tick **Answer UpSnap's Sleep button (replaces SOL)**. It listens on port 8009 with user `upsnap` and a random password (**Copy password**).
 2. In UpSnap, edit the PC: Sleep-On-LAN port `8009`, turn on authorization, user `upsnap`, paste the password.
 3. Quit `sol.exe` and remove it from startup. Both can't use port 8009 at once.
 
-## Tray menu
+## The window
 
-| Item | What it does |
+| Part | What it shows or does |
 | --- | --- |
-| Status line | Apollo ready or not, and what's streaming. Left-click the icon for the same. |
-| Pair a handheld… | Shows a 6-digit code for 5 minutes, plus the PC's LAN and Tailscale addresses. |
-| Paired handhelds | Lists paired handhelds; remove one to revoke its token. |
+| Status | Apollo ready or not, what's streaming, when idle sleep will happen, and whether the app runs as administrator. |
+| Handhelds | Paired handhelds. **Pair a handheld…** shows a 6-digit code for 5 minutes plus the PC's LAN and Tailscale addresses; **Remove** revokes a token. |
 | Sleep after a stream ends | Never, or after 10, 20 (default), 30 or 60 idle minutes. |
-| Keep awake | Shown while idle sleep is counting down. Also: click the "sleeps in a minute" notification. |
 | Restart Apollo if it stops answering | On by default. |
-| Start with Windows | Logon task, elevated, no UAC prompt. |
-| Sleep now, Open log, Quit | |
+| Start with Windows | Logon task, as administrator, opens in the tray, no UAC prompt. |
+| Connect to Apollo | Adds the stream start/stop hook to Apollo. |
+| Keep awake, Sleep now, Open log | **Keep awake** shows while idle sleep counts down; clicking the "sleeps in a minute" notification does the same. |
+
+The tray icon: left-click opens the window; right-click for Open, Sleep now and Quit.
 
 ### Idle sleep
 
@@ -109,4 +110,4 @@ dotnet test tests/PocketHub.Pc.Core.Tests
 dotnet publish src/PocketHub.Pc.Windows -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o out
 ```
 
-`PocketHub.Pc.Core` (HTTP API, pairing, watchdog and idle-sleep rules) is plain .NET and its tests run on Linux too. `PocketHub.Pc.Windows` is the tray app and the Windows calls (sleep, idle time, services, scheduled task, firewall). CI builds both on `windows-latest`; run the **Windows** workflow with *release* ticked to publish a GitHub release.
+`PocketHub.Pc.Core` (HTTP API, pairing, watchdog and idle-sleep rules) is plain .NET and its tests run on Linux too. `PocketHub.Pc.Windows` is the window, tray icon and the Windows calls (sleep, idle time, services, scheduled task, firewall). CI builds both on `windows-latest`; run the **Windows** workflow with *release* ticked to publish a GitHub release.

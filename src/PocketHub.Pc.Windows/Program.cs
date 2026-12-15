@@ -43,10 +43,16 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) => log.Write("error", "ui", e.Exception.ToString());
+        Application.ThreadException += (_, e) =>
+        {
+            log.Write("error", "ui", e.Exception.ToString());
+            MessageBox.Show($"Something went wrong:\n{e.Exception.Message}\n\nDetails are in {log.Path}",
+                "PocketHub PC", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Write("error", "app", e.ExceptionObject.ToString() ?? "");
 
-        using var app = new TrayApp(log);
+        var minimized = args.Contains(WindowsSetup.MinimizedArgument) && !WindowsSetup.TakeShowWindowMarker();
+        using var app = new TrayApp(log, minimized);
         Application.Run(app);
         single.ReleaseMutex();
         return 0;

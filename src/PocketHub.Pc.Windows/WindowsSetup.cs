@@ -14,6 +14,7 @@ internal static class WindowsSetup
     public const string TaskName = "PocketHub PC";
     public const string FirewallRule = "PocketHub PC";
     public const string SetupArgument = "--setup";
+    public const string MinimizedArgument = "--minimized";
 
     public static string ExePath => Environment.ProcessPath ?? throw new InvalidOperationException("Unknown program path.");
 
@@ -29,9 +30,13 @@ internal static class WindowsSetup
     public static bool TaskExists() => Run("schtasks.exe", $"/Query /TN \"{TaskName}\"", out _) == 0;
 
     /// <summary>Starts this program elevated with --setup (one UAC prompt) and waits for it. True on success.</summary>
-    public static bool RunElevatedSetup(PcSettings settings)
+    public static bool RunElevatedSetup(PcSettings settings) =>
+        RunElevated($"{SetupArgument} {settings.Port} {(settings.SolCompat.Enabled ? settings.SolCompat.Port : 0)}");
+
+    /// <summary>Runs this program elevated with the given arguments (one UAC prompt) and waits. True if it exits 0.</summary>
+    public static bool RunElevated(string arguments)
     {
-        var start = new ProcessStartInfo(ExePath, $"{SetupArgument} {settings.Port} {(settings.SolCompat.Enabled ? settings.SolCompat.Port : 0)}")
+        var start = new ProcessStartInfo(ExePath, arguments)
         {
             UseShellExecute = true,
             Verb = "runas",
@@ -61,7 +66,30 @@ internal static class WindowsSetup
 
     public static bool RemoveTask() => Run("schtasks.exe", $"/Delete /TN \"{TaskName}\" /F", out _) == 0;
 
-    public static bool StartTask() => Run("schtasks.exe", $"/Run /TN \"{TaskName}\"", out _) == 0;
+    /// <summary>
+    /// Runs the logon task now. The task always passes --minimized; a marker file asks that copy to show its window.
+    /// </summary>
+    public static bool StartTask(bool minimized)
+    {
+        if (!minimized) File.WriteAllText(ShowWindowMarker, "");
+        return Run("schtasks.exe", $"/Run /TN \"{TaskName}\"", out _) == 0;
+    }
+
+    public static string ShowWindowMarker => Path.Combine(AppPaths.Folder, "show-window-once");
+
+    /// <summary>True (once) when the copy that started this one asked for the window to be shown.</summary>
+    public static bool TakeShowWindowMarker()
+    {
+        if (!File.Exists(ShowWindowMarker)) return false;
+        try
+        {
+            File.Delete(ShowWindowMarker);
+        }
+        catch (IOException)
+        {
+        }
+        return true;
+    }
 
     private static bool InstallTask(Action<string> log)
     {
@@ -96,7 +124,7 @@ internal static class WindowsSetup
                 <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
               </Settings>
               <Actions Context="Author">
-                <Exec><Command>{SecurityElement.Escape(ExePath)}</Command></Exec>
+                <Exec><Command>{SecurityElement.Escape(ExePath)}</Command><Arguments>{MinimizedArgument}</Arguments></Exec>
               </Actions>
             </Task>
             """;
