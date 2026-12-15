@@ -26,6 +26,11 @@ internal sealed class MainForm : Form
     private readonly Toggle _sol = new("Answer UpSnap's Sleep button (replaces SOL)");
     private readonly Label _solDetails = Theme.Text(font: Theme.Small, color: Theme.Muted);
     private readonly PillButton _copyPassword = new("Copy password");
+    private readonly TextBox _bridgeUrl = Theme.Input();
+    private readonly TextBox _readToken = Theme.Input(secret: true);
+    private readonly Label _updateStatus = Theme.Text(font: Theme.Small, color: Theme.Muted);
+    private readonly PillButton _saveUpdate = new("Save and check");
+    private readonly PillButton _installUpdate = new("Install update", primary: true) { Visible = false };
 
     private bool _updating;
     private bool _quitting;
@@ -47,15 +52,26 @@ internal sealed class MainForm : Form
         Padding = new Padding(20, 16, 20, 8);
         AutoScaleMode = AutoScaleMode.Dpi;
 
+        var left = Column();
+        left.BackColor = Theme.Background;
+        left.Margin = new Padding(0, 0, 12, 0);
+        left.Controls.Add(new Card("Now", StatusContent()));
+        left.Controls.Add(new Card("Handhelds", HandheldContent()));
+        left.Controls.Add(new Card("Updates", UpdateContent()));
+        var right = Column();
+        right.BackColor = Theme.Background;
+        right.Controls.Add(new Card("Power", PowerContent()));
+        right.Controls.Add(new Card("Apollo and startup", SetupContent()));
+        var columns = Row(left, right);
+        columns.BackColor = Theme.Background;
+
         var page = Column();
         page.BackColor = Theme.Background;
         page.Controls.Add(Header());
-        page.Controls.Add(new Card("Now", StatusContent()));
-        page.Controls.Add(new Card("Handhelds", HandheldContent()));
-        page.Controls.Add(new Card("Power", PowerContent()));
-        page.Controls.Add(new Card("Apollo and startup", SetupContent()));
+        page.Controls.Add(columns);
         page.Controls.Add(Footer());
         Controls.Add(page);
+        _app.UpdateChanged += RefreshUpdates;
 
         _app.Settings.Changed += _ => BeginInvokeIfReady(RefreshAll);
         _refresh = new System.Windows.Forms.Timer { Interval = 2000 };
@@ -157,7 +173,8 @@ internal sealed class MainForm : Form
         content.Controls.Add(choices);
         content.Controls.Add(Spacer(height: 6));
         content.Controls.Add(_sol);
-        content.Controls.Add(Row(Spacer(50), _solDetails, _copyPassword));
+        content.Controls.Add(Row(Spacer(50), _solDetails));
+        content.Controls.Add(Row(Spacer(50), _copyPassword));
         _sol.CheckedChanged += (_, _) => Change(() => ShowError(_app.SetSolCompat(_sol.Checked)));
         _copyPassword.Click += (_, _) => Clipboard.SetText(_app.Settings.Current.SolCompat.Password);
         var sleep = new PillButton("Sleep now");
@@ -169,16 +186,63 @@ internal sealed class MainForm : Form
     private Control SetupContent()
     {
         var content = Column();
-        content.Controls.Add(Row(_apolloHook, _connectApollo));
+        content.Controls.Add(_apolloHook);
+        content.Controls.Add(_connectApollo);
         content.Controls.Add(_watchdog);
         content.Controls.Add(_startup);
-        content.Controls.Add(Row(Spacer(50), _admin, _restartElevated));
+        content.Controls.Add(Row(Spacer(50), _admin));
+        content.Controls.Add(Row(Spacer(50), _restartElevated));
         _connectApollo.Click += (_, _) => OnConnectApollo();
         _watchdog.CheckedChanged += (_, _) => Change(() =>
             _app.Settings.Update(s => s with { Apollo = s.Apollo with { WatchdogEnabled = _watchdog.Checked } }));
         _startup.CheckedChanged += (_, _) => Change(OnStartupChanged);
         _restartElevated.Click += (_, _) => OnRestartElevated();
         return content;
+    }
+
+    private Control UpdateContent()
+    {
+        var content = Column();
+        content.Controls.Add(Theme.Text("hserver bridge address", Theme.Small, Theme.Muted));
+        content.Controls.Add(_bridgeUrl);
+        content.Controls.Add(Theme.Text("Read token (the one the handheld uses)", Theme.Small, Theme.Muted));
+        content.Controls.Add(_readToken);
+        content.Controls.Add(_updateStatus);
+        content.Controls.Add(Row(_saveUpdate, _installUpdate));
+        _bridgeUrl.PlaceholderText = "http://100.96.25.125:8092";
+        _saveUpdate.Click += async (_, _) =>
+        {
+            _saveUpdate.Enabled = false;
+            try
+            {
+                ShowError(await _app.SaveUpdateSettingsAsync(_bridgeUrl.Text, _readToken.Text));
+            }
+            finally
+            {
+                _saveUpdate.Enabled = true;
+            }
+        };
+        _installUpdate.Click += async (_, _) =>
+        {
+            _installUpdate.Enabled = false;
+            if (await _app.InstallUpdateAsync())
+            {
+                PrepareToQuit();
+                Application.Exit();
+                return;
+            }
+            _installUpdate.Enabled = true;
+        };
+        return content;
+    }
+
+    private void RefreshUpdates()
+    {
+        if (IsDisposed) return;
+        _updateStatus.Text = _app.UpdateStatus.Length > 0 ? _app.UpdateStatus : $"Version {PcApi.Version}.";
+        _installUpdate.Visible = _app.AvailableUpdate is not null;
+        _installUpdate.Text = _app.AvailableUpdate is { } update ? $"Install {update.Version}" : "Install update";
+        _saveUpdate.Enabled = _installUpdate.Enabled = !_app.UpdateBusy;
     }
 
     private Control Footer()
@@ -235,6 +299,10 @@ internal sealed class MainForm : Form
             foreach (var device in settings.Devices)
                 _devices.Controls.Add(DeviceRow(device));
 
+            if (!_bridgeUrl.Focused) _bridgeUrl.Text = settings.Update.BridgeUrl;
+            if (!_readToken.Focused) _readToken.Text = settings.Update.ReadToken;
+            RefreshUpdates();
+
             var hooked = _app.HooksInstalled();
             _apolloHook.Text = hooked ? "Apollo tells PocketHub when streams start and end." : "Apollo isn't connected yet.";
             _apolloHook.ForeColor = hooked ? Theme.Foreground : Theme.Warning;
@@ -258,7 +326,7 @@ internal sealed class MainForm : Form
                 _app.Pairing.Revoke(device.Id);
         };
         var name = Theme.Text(device.Name, Theme.Strong);
-        name.MinimumSize = new Size(200, 0);
+        name.MinimumSize = new Size(160, 0);
         return Row(name, Theme.Text($"paired {device.PairedAt.LocalDateTime:d}", Theme.Small, Theme.Muted), remove);
     }
 

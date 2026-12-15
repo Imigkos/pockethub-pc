@@ -17,6 +17,7 @@ public sealed record PcSettings
     public SolCompatSettings SolCompat { get; init; } = new();
     public AutoSleepSettings AutoSleep { get; init; } = new();
     public ApolloSettings Apollo { get; init; } = new();
+    public UpdateSettings Update { get; init; } = new();
 
     /// <summary>Handhelds paired with this PC. Only token hashes are kept.</summary>
     public IReadOnlyList<PairedDevice> Devices { get; init; } = [];

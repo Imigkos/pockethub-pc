@@ -15,6 +15,8 @@ internal sealed class AppController : IDisposable
 {
     private readonly SynchronizationContext _ui;
     private readonly HttpClient _http = new();
+    private readonly System.Threading.Timer _updateTimer;
+    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(12);
     private WebApplication? _host;
     private (int Port, bool Sol, int SolPort) _hostShape;
 
@@ -31,7 +33,129 @@ internal sealed class AppController : IDisposable
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         Log.Info($"Started {PcApi.Version}, elevated={WindowsSetup.IsElevated}, path={WindowsSetup.ExePath}");
+        SelfUpdate.CleanUp();
         StartHost();
+        // First check a minute after start, then twice a day. Costs one small request when idle.
+        _updateTimer = new System.Threading.Timer(_ => OnUi(() => _ = CheckForUpdateAsync(quiet: true)), null, TimeSpan.FromMinutes(1), UpdateCheckInterval);
+    }
+
+    // ---------- Updates ----------
+
+    public UpdateInfo? AvailableUpdate { get; private set; }
+    public string UpdateStatus { get; private set; } = "";
+    public bool UpdateBusy { get; private set; }
+
+    /// <summary>Raised on the UI thread when the update status text changes.</summary>
+    public event Action? UpdateChanged;
+
+    public async Task<string?> SaveUpdateSettingsAsync(string bridgeUrl, string readToken)
+    {
+        bridgeUrl = bridgeUrl.Trim().TrimEnd('/');
+        readToken = readToken.Trim();
+        if (bridgeUrl.Length > 0)
+        {
+            try
+            {
+                await UpdateClient.ValidateBridgeAsync(bridgeUrl);
+            }
+            catch (UpdateException e)
+            {
+                return e.Message;
+            }
+        }
+        Settings.Update(s => s with { Update = new UpdateSettings { BridgeUrl = bridgeUrl, ReadToken = readToken } });
+        await CheckForUpdateAsync(quiet: false);
+        return null;
+    }
+
+    public async Task CheckForUpdateAsync(bool quiet)
+    {
+        var settings = Settings.Current.Update;
+        if (UpdateBusy) return;
+        if (!settings.IsConfigured)
+        {
+            SetUpdateStatus("Enter hserver's bridge address and read token to get updates.");
+            return;
+        }
+        UpdateBusy = true;
+        SetUpdateStatus("Checking…");
+        try
+        {
+            var info = await new UpdateClient(_http).CheckAsync(settings);
+            AvailableUpdate = info.IsNewerThan(PcApi.Version) ? info : null;
+            SetUpdateStatus(AvailableUpdate is null
+                ? $"Up to date ({PcApi.Version}). Checked {DateTime.Now:t}."
+                : $"Version {info.Version} is ready to install.");
+            if (AvailableUpdate is not null && quiet)
+                Notify?.Invoke("Update available", $"PocketHub PC {info.Version} is ready. Open the window to install it.", false);
+        }
+        catch (UpdateException e)
+        {
+            AvailableUpdate = null;
+            SetUpdateStatus(e.Message);
+            Log.Info($"Update check: {e.Message}");
+        }
+        catch (Exception e)
+        {
+            AvailableUpdate = null;
+            SetUpdateStatus("Update check failed (see the log).");
+            Log.Write("error", "update", e.ToString());
+        }
+        finally
+        {
+            UpdateBusy = false;
+            UpdateChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Downloads and installs the available update. True when the new copy is starting and this one should quit.</summary>
+    public async Task<bool> InstallUpdateAsync()
+    {
+        if (AvailableUpdate is not { } info || UpdateBusy) return false;
+        UpdateBusy = true;
+        try
+        {
+            var progress = new Progress<double>(p => SetUpdateStatus($"Downloading {info.Version}… {p:P0}"));
+            await new UpdateClient(_http).DownloadAsync(Settings.Current.Update, info, SelfUpdate.DownloadPath, progress);
+            SetUpdateStatus("Installing…");
+            StopHost();
+            if (!SelfUpdate.Install(SelfUpdate.DownloadPath, Log.Info))
+            {
+                StartHost();
+                SetUpdateStatus("Couldn't replace the program (see the log). Is the folder writable?");
+                return false;
+            }
+            if (!SelfUpdate.StartNewCopy())
+            {
+                SetUpdateStatus($"Installed {info.Version}. Start PocketHub PC again to use it.");
+                StartHost();
+                return false;
+            }
+            Log.Info($"Updated to {info.Version}; handing over");
+            return true;
+        }
+        catch (UpdateException e)
+        {
+            SetUpdateStatus(e.Message);
+            return false;
+        }
+        catch (Exception e)
+        {
+            Log.Write("error", "update", e.ToString());
+            SetUpdateStatus("The update failed (see the log).");
+            return false;
+        }
+        finally
+        {
+            UpdateBusy = false;
+            UpdateChanged?.Invoke();
+        }
+    }
+
+    private void SetUpdateStatus(string text)
+    {
+        UpdateStatus = text;
+        UpdateChanged?.Invoke();
     }
 
     public FileLog Log { get; }
@@ -46,6 +170,7 @@ internal sealed class AppController : IDisposable
 
     public void Dispose()
     {
+        _updateTimer.Dispose();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         StopHost();
         _http.Dispose();

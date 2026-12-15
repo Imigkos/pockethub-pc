@@ -75,6 +75,18 @@ jobs:
           Copy-Item README.md artifacts/PocketHubPc/
           Compress-Archive -Path artifacts/PocketHubPc/* -DestinationPath artifacts/PocketHubPc-${{ env.VERSION }}-win-x64.zip
           (Get-FileHash artifacts/PocketHubPc-${{ env.VERSION }}-win-x64.zip -Algorithm SHA256).Hash.ToLower() | Out-File -Encoding ascii artifacts/sha256.txt
+          # The in-app updater (through hserver's bridge) downloads the exe and checks it against release.json.
+          Copy-Item artifacts/PocketHubPc/PocketHubPc.exe artifacts/PocketHubPc.exe
+          $exe = Get-Item artifacts/PocketHubPc.exe
+          $manifest = [ordered]@{
+            schemaVersion = 1
+            product = 'pockethub-pc'
+            version = $env:VERSION
+            size = $exe.Length
+            sha256 = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          }
+          $manifest | ConvertTo-Json -Compress | Out-File -Encoding ascii artifacts/release.json
+          Get-Content artifacts/release.json
 
       - uses: actions/upload-artifact@v4
         with:
@@ -82,6 +94,8 @@ jobs:
           path: |
             artifacts/*.zip
             artifacts/sha256.txt
+            artifacts/PocketHubPc.exe
+            artifacts/release.json
 
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
@@ -99,6 +113,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "pc-v${VERSION}" PocketHubPc-${VERSION}-win-x64.zip
+          gh release create "pc-v${VERSION}" PocketHubPc-${VERSION}-win-x64.zip PocketHubPc.exe release.json
           --repo "${{ github.repository }}" --target "${{ github.sha }}"
           --title "PocketHub PC ${VERSION}" --notes "SHA-256: $(cat sha256.txt)"

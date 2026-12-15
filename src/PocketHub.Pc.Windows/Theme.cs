@@ -64,6 +64,18 @@ internal static partial class Theme
         ForeColor = color ?? Foreground,
         BackColor = Color.Transparent,
         Margin = new Padding(0, 3, 0, 3),
+        MaximumSize = new Size(430, 0),
+    };
+
+    public static TextBox Input(bool secret = false) => new()
+    {
+        BackColor = Raised,
+        ForeColor = Foreground,
+        BorderStyle = BorderStyle.FixedSingle,
+        Font = Body,
+        Width = 430,
+        UseSystemPasswordChar = secret,
+        Margin = new Padding(0, 2, 0, 6),
     };
 }
 
@@ -81,7 +93,7 @@ internal sealed class Card : Panel
         BackColor = Theme.Background;
         Padding = new Padding(18, 38, 18, 16);
         Margin = new Padding(0, 0, 0, 12);
-        MinimumSize = new Size(600, 0);
+        MinimumSize = new Size(470, 0);
         content.BackColor = Theme.Surface;
         content.Location = new Point(Padding.Left, Padding.Top);
         Controls.Add(content);
@@ -184,7 +196,7 @@ internal sealed class Toggle : CheckBox
         ForeColor = Theme.Foreground;
         AutoSize = false;
         Height = 30;
-        Width = 560;
+        Width = 430;
         Cursor = Cursors.Hand;
         Margin = new Padding(0, 2, 0, 2);
         SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
