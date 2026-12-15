@@ -32,6 +32,7 @@ internal sealed class MainForm : Form
     private readonly PillButton _saveUpdate = new("Save and check");
     private readonly PillButton _installUpdate = new("Install update", primary: true) { Visible = false };
 
+    private FlowLayoutPanel[] _columns = [];
     private bool _updating;
     private bool _quitting;
     private bool _toldAboutTray;
@@ -62,6 +63,7 @@ internal sealed class MainForm : Form
         right.BackColor = Theme.Background;
         right.Controls.Add(new Card("Power", PowerContent()));
         right.Controls.Add(new Card("Apollo and startup", SetupContent()));
+        _columns = [left, right];
         var columns = Row(left, right);
         columns.BackColor = Theme.Background;
 
@@ -86,8 +88,8 @@ internal sealed class MainForm : Form
 
     public void ShowFromTray()
     {
-        RefreshAll();
         Show();
+        RefreshAll();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
     }
@@ -96,6 +98,17 @@ internal sealed class MainForm : Form
     {
         base.OnHandleCreated(e);
         Theme.DarkTitleBar(this);
+    }
+
+    /// <summary>Gives the cards in each column the width of the widest one.</summary>
+    private void EqualizeCards()
+    {
+        foreach (var column in _columns)
+        {
+            var cards = column.Controls.OfType<Card>().ToList();
+            var width = cards.Count == 0 ? 0 : cards.Max(c => c.ContentWidth);
+            foreach (var card in cards) card.MinWidth = Math.Max(470, width);
+        }
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -314,6 +327,7 @@ internal sealed class MainForm : Form
             _updating = false;
         }
         RefreshStatus();
+        EqualizeCards();
     }
 
     private Control DeviceRow(PairedDevice device)
@@ -352,6 +366,7 @@ internal sealed class MainForm : Form
         _admin.Text = elevated ? "Running as administrator." : "Not running as administrator, so Apollo can't be restarted.";
         _admin.Visible = _startup.Checked || !elevated;
         _restartElevated.Visible = !elevated && _startup.Checked;
+        EqualizeCards();
     }
 
     // ---------- Actions ----------

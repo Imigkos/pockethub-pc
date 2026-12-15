@@ -84,19 +84,43 @@ internal sealed class Card : Panel
 {
     private readonly string _title;
 
+    private readonly Control _content;
+    private int _minWidth = 470;
+
     public Card(string title, Control content)
     {
         _title = title.ToUpperInvariant();
+        _content = content;
         DoubleBuffered = true;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
         BackColor = Theme.Background;
         Padding = new Padding(18, 38, 18, 16);
         Margin = new Padding(0, 0, 0, 12);
-        MinimumSize = new Size(470, 0);
         content.BackColor = Theme.Surface;
         content.Location = new Point(Padding.Left, Padding.Top);
         Controls.Add(content);
+        // Sized by hand from the content, so the rounded corners always show, also after rows appear or hide.
+        content.SizeChanged += (_, _) => FitContent();
+        FitContent();
+    }
+
+    /// <summary>Lets cards in one column share a width.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int MinWidth
+    {
+        get => _minWidth;
+        set
+        {
+            _minWidth = value;
+            FitContent();
+        }
+    }
+
+    public int ContentWidth => _content.Width + Padding.Horizontal;
+
+    private void FitContent()
+    {
+        Size = new Size(Math.Max(_minWidth, ContentWidth), _content.Height + Padding.Vertical);
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
