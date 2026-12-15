@@ -154,7 +154,7 @@ public sealed partial class UpdateClient
         {
             HttpStatusCode.Unauthorized => "hserver refused the read token.",
             HttpStatusCode.NotFound => "hserver's bridge is too old for PC updates. Update the bridge.",
-            HttpStatusCode.ServiceUnavailable => "PC updates are off on hserver: set PC_UPDATE_GITHUB_TOKEN there.",
+            HttpStatusCode.ServiceUnavailable => "hserver's bridge needs updating for token-free PC updates (or set PC_UPDATE_GITHUB_TOKEN there).",
             _ => detail.Length > 0 ? $"hserver: {detail}" : $"hserver answered HTTP {(int)response.StatusCode}.",
         });
     }

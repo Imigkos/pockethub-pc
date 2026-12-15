@@ -98,7 +98,7 @@ Every route refuses callers outside loopback, 10/8, 172.16/12, 192.168/16, 169.2
 
 ## Updates
 
-The repository is private, so updates come through hserver's PocketHub bridge, which holds a read-only GitHub token (see the bridge README in pockethub-stream). In the window's **Updates** card, enter the bridge address (`http://100.96.25.125:8092`) and the read token the handheld uses, then **Save and check**. PocketHub PC checks a minute after it starts and then every 12 hours, and tells you when a new version is ready. **Install** downloads `PocketHubPc.exe`, checks its size and SHA-256 against the release's `release.json`, swaps it in next to the old one, and restarts.
+Updates come through hserver's PocketHub bridge, which reads this repository's releases from GitHub (see the bridge README in pockethub-stream; no token is needed while the repository is public). In the window's **Updates** card, enter the bridge address (`http://100.96.25.125:8092`) and the read token the handheld uses, then **Save and check**. PocketHub PC checks a minute after it starts and then every 12 hours, and tells you when a new version is ready. **Install** downloads `PocketHubPc.exe`, checks its size and SHA-256 against the release's `release.json`, swaps it in next to the old one, and restarts.
 
 Each release carries the zip, `PocketHubPc.exe` and `release.json` (`schemaVersion`, `product`, `version`, `size`, `sha256`). Release by running the **Windows** workflow on `main` with *release* ticked.
 
