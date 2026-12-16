@@ -27,6 +27,7 @@ internal sealed class AppController : IDisposable
         Settings = new SettingsStore(AppPaths.Settings);
         Pairing = new Pairing(Settings, TimeProvider.System);
         Apollo = new WindowsApolloService(() => Settings.Current.Apollo.ServiceName);
+        ApolloWeb = new ApolloWebClient(() => Settings.Current.Apollo.WebUrl, SavedWebLogin);
 
         Pairing.Paired += device => OnUi(() => Notify?.Invoke("Handheld paired", $"{device.Name} can now see and sleep this PC.", false));
         Settings.Changed += _ => OnUi(RestartHostIfNeeded);
@@ -162,6 +163,7 @@ internal sealed class AppController : IDisposable
     public SettingsStore Settings { get; }
     public Pairing Pairing { get; }
     public WindowsApolloService Apollo { get; }
+    public ApolloWebClient ApolloWeb { get; }
     public PcSupervisor? Supervisor { get; private set; }
     public string? HostError { get; private set; }
 
@@ -173,8 +175,33 @@ internal sealed class AppController : IDisposable
         _updateTimer.Dispose();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         StopHost();
+        ApolloWeb.Dispose();
         _http.Dispose();
     }
+
+    // ---------- Apollo web login (one-tap launch and force close) ----------
+
+    private ApolloWebLogin? SavedWebLogin()
+    {
+        var apollo = Settings.Current.Apollo;
+        if (!apollo.HasWebLogin) return null;
+        return WebPassword.Unprotect(apollo.WebPasswordProtected) is { } password ? new ApolloWebLogin(apollo.WebUser, password) : null;
+    }
+
+    /// <summary>Signs in to Apollo with [user] and [password] and saves them when Apollo accepts. Returns an error or null.</summary>
+    public async Task<string?> SaveApolloLoginAsync(string user, string password)
+    {
+        user = user.Trim();
+        if (user.Length == 0 || password.Length == 0) return "Enter the user name and password you use for Apollo's web page.";
+        var result = await ApolloWeb.TestLoginAsync(new ApolloWebLogin(user, password), CancellationToken.None);
+        if (!result.Ok) return result.Message ?? "Apollo didn't accept that login.";
+        Settings.Update(s => s with { Apollo = s.Apollo with { WebUser = user, WebPasswordProtected = WebPassword.Protect(password) } });
+        Log.Info("Saved Apollo's web login");
+        return null;
+    }
+
+    public void ForgetApolloLogin() =>
+        Settings.Update(s => s with { Apollo = s.Apollo with { WebUser = "", WebPasswordProtected = "" } });
 
     // ---------- HTTP host ----------
 
@@ -189,7 +216,9 @@ internal sealed class AppController : IDisposable
                 Apollo,
                 new WindowsPower(),
                 new WindowsUserActivity(),
-                TimeProvider.System);
+                TimeProvider.System,
+                ApolloWeb,
+                new WindowsGameProcesses());
             var host = PcApi.Build(Settings, Pairing, platform, IPAddress.IPv6Any,
                 logging: l => l.AddProvider(new FileLoggerProvider(Log)));
             host.StartAsync().GetAwaiter().GetResult();

@@ -62,6 +62,15 @@ public sealed record ApolloSettings
     public string ServiceName { get; init; } = "ApolloService";
     public string ServerInfoUrl { get; init; } = "http://127.0.0.1:47989/serverinfo";
     public bool WatchdogEnabled { get; init; } = true;
+
+    /// <summary>Apollo's web page on this PC. PocketHub signs in there to start and close games for the handheld.</summary>
+    public string WebUrl { get; init; } = "https://127.0.0.1:47990";
+    public string WebUser { get; init; } = "";
+
+    /// <summary>Apollo's web password, encrypted for this Windows user (DPAPI). Empty when none is saved.</summary>
+    public string WebPasswordProtected { get; init; } = "";
+
+    public bool HasWebLogin => WebUser.Length > 0 && WebPasswordProtected.Length > 0;
 }
 
 public sealed record PairedDevice

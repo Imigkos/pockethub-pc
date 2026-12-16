@@ -27,3 +27,22 @@ public interface IApolloProbe
     /// <summary>Reads Apollo's /serverinfo on this PC. Returns null when it doesn't answer properly.</summary>
     Task<ServerInfo?> ReadAsync(CancellationToken cancellationToken);
 }
+
+/// <summary>A process on this PC, identified by id and start time so a reused id is never mistaken for it.</summary>
+public sealed record GameProcess(int Pid, string Name, DateTimeOffset StartedAt, string? Path);
+
+/// <summary>Finds and ends the game's process. The Windows project reads the foreground window; tests use a fake.</summary>
+public interface IGameProcesses
+{
+    /// <summary>The process that owns the foreground window in the user's session, or null.</summary>
+    GameProcess? Foreground();
+
+    /// <summary>True while the same process (id and start time) still runs.</summary>
+    bool IsAlive(GameProcess process);
+
+    /// <summary>False when the process's window has stopped answering Windows ("Not responding").</summary>
+    bool IsResponding(GameProcess process);
+
+    /// <summary>Ends the process and its children. True when it is gone.</summary>
+    bool Kill(GameProcess process);
+}

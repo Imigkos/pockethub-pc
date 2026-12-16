@@ -18,7 +18,9 @@ public sealed record PcPlatform(
     IApolloService Apollo,
     IPowerControl Power,
     IUserActivity Activity,
-    TimeProvider Time);
+    TimeProvider Time,
+    IApolloControl? ApolloControl = null,
+    IGameProcesses? GameProcesses = null);
 
 public static class PcApi
 {
@@ -70,8 +72,15 @@ public static class PcApi
         builder.Services.AddSingleton<StreamTracker>();
         builder.Services.AddSingleton<ApolloWatchdog>();
         builder.Services.AddSingleton<PcSupervisor>();
-        // Tests drive the checks by hand through PcSupervisor.TickAsync instead of the timer.
-        if (runChecks) builder.Services.AddHostedService(sp => sp.GetRequiredService<PcSupervisor>());
+        builder.Services.AddSingleton(sp => new GameControl(
+            sp.GetRequiredService<StreamTracker>(), platform.Time, sp.GetRequiredService<ILogger<GameControl>>(),
+            platform.ApolloControl, platform.GameProcesses));
+        // Tests drive the checks by hand through PcSupervisor.TickAsync and GameControl.Tick instead of the timers.
+        if (runChecks)
+        {
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<PcSupervisor>());
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<GameControl>());
+        }
 
         var app = builder.Build();
 
@@ -119,8 +128,43 @@ public static class PcApi
             };
         });
 
-        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time) =>
-            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow())));
+        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time, GameControl games) =>
+            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), games)));
+
+        // One-tap launch: Apollo starts the game now, at the handheld's stream size; the stream that follows resumes it.
+        app.MapPost("/v1/games/launch", async (HttpContext context, LaunchRequest? body, Pairing pairing, GameControl games) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            var uuid = Blank(body?.Uuid);
+            if (uuid is null || uuid.Length > 64) return Error(StatusCodes.Status400BadRequest, "bad_request", "Say which game to start (its Apollo app UUID).");
+            var display = LaunchDisplay.From(body!.Width, body.Height, body.Fps, body.Hdr);
+            var result = await games.LaunchAsync(uuid, display, body.Replace ?? false, context.RequestAborted);
+            return result.Outcome switch
+            {
+                LaunchOutcome.Started => Results.Json(new { accepted = true, state = LaunchPhase.Starting }, statusCode: StatusCodes.Status202Accepted),
+                LaunchOutcome.AlreadyRunning => Results.Json(new { accepted = true, state = LaunchPhase.Ready, alreadyRunning = true }),
+                LaunchOutcome.OtherGameRunning => Results.Json(new { error = "game_running", message = result.Message, running = result.Running }, statusCode: StatusCodes.Status409Conflict),
+                LaunchOutcome.ApolloLoginMissing => Error(StatusCodes.Status409Conflict, "apollo_login_missing", result.Message ?? "Save Apollo's web login in PocketHub PC first."),
+                LaunchOutcome.ApolloLoginRejected => Error(StatusCodes.Status409Conflict, "apollo_login_rejected", result.Message ?? "Apollo refused the saved web login."),
+                LaunchOutcome.ApolloUnreachable => Error(StatusCodes.Status503ServiceUnavailable, "apollo_unreachable", result.Message ?? "Apollo isn't answering."),
+                LaunchOutcome.NotAvailable => Error(StatusCodes.Status501NotImplemented, "not_available", result.Message ?? "This PC can't start games."),
+                _ => Error(StatusCodes.Status502BadGateway, "apollo_refused", result.Message ?? "Apollo couldn't start the game."),
+            };
+        });
+
+        // Force close a frozen game: ends the game's process and tells Apollo to close the app.
+        app.MapPost("/v1/games/kill", async (HttpContext context, Pairing pairing, GameControl games) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            var result = await games.KillAsync(context.RequestAborted);
+            var process = result.Process is { } p ? new { name = p.Name, pid = p.Pid } : null;
+            return result.Outcome switch
+            {
+                KillOutcome.Killed or KillOutcome.ClosedByApollo => Results.Json(new { killed = result.Outcome == KillOutcome.Killed, apolloClosed = result.ApolloClosed, process }),
+                KillOutcome.NothingRunning => Error(StatusCodes.Status409Conflict, "nothing_running", result.Message ?? "Nothing is running on the PC."),
+                _ => Error(StatusCodes.Status502BadGateway, "kill_failed", result.Message ?? "PocketHub couldn't close the game."),
+            };
+        });
 
         app.MapPost("/v1/sleep", (HttpContext context, Pairing pairing, PcSupervisor supervisor) =>
         {
@@ -198,6 +242,7 @@ public static class PcApi
     }
 }
 
+public sealed record LaunchRequest(string? Uuid, int? Width, int? Height, int? Fps, bool? Hdr, bool? Replace);
 public sealed record PairRequest(string? Code, string? DeviceName);
 public sealed record PairResponse(string Token, string DeviceId, string PcName);
 public sealed record ApolloHookEvent(string? Event, string? AppUuid, string? AppName, string? Client);

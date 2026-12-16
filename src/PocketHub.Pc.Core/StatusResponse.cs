@@ -9,10 +9,14 @@ public sealed record StatusResponse(
     StatusPower Power,
     StatusApollo Apollo,
     StatusStream Stream,
-    StatusAutoSleep AutoSleep)
+    StatusAutoSleep AutoSleep,
+    StatusLaunch? Launch = null,
+    StatusGameProcess? GameProcess = null)
 {
-    public static StatusResponse Build(PcSupervisor supervisor, IUserActivity activity, PcSettings settings, DateTimeOffset now)
+    public static StatusResponse Build(PcSupervisor supervisor, IUserActivity activity, PcSettings settings, DateTimeOffset now, GameControl? games = null)
     {
+        var launch = games?.Launch;
+        var process = games?.GameProcess;
         var watchdog = supervisor.Watchdog.Status;
         var stream = supervisor.Stream.Snapshot;
         var idle = supervisor.IdleSleep;
@@ -32,7 +36,9 @@ public sealed record StatusResponse(
                 watchdog.ServerInfo?.UniqueId,
                 new StatusWatchdog(settings.Apollo.WatchdogEnabled, watchdog.Health, watchdog.LastActionAt, watchdog.ActionsLastHour)),
             new StatusStream(stream.Active, stream.Game, stream.Client, stream.Since),
-            new StatusAutoSleep(settings.AutoSleep.Enabled, settings.AutoSleep.IdleMinutes, idle.SleepAt));
+            new StatusAutoSleep(settings.AutoSleep.Enabled, settings.AutoSleep.IdleMinutes, idle.SleepAt),
+            launch is null ? null : new StatusLaunch(launch.State, launch.Uuid, launch.Name, launch.Message, launch.Since),
+            process is null ? null : new StatusGameProcess(process.Name, process.Pid, games!.IsResponding(process)));
     }
 }
 
@@ -46,3 +52,9 @@ public sealed record StatusWatchdog(bool Enabled, WatchdogHealth Health, DateTim
 public sealed record StatusStream(bool Active, StreamGame? Game, string? Client, DateTimeOffset? Since);
 
 public sealed record StatusAutoSleep(bool Enabled, int IdleMinutes, DateTimeOffset? SleepAt);
+
+/// <summary>The last launch from the handheld: starting until the game's window shows, then ready (or failed).</summary>
+public sealed record StatusLaunch(LaunchPhase State, string Uuid, string? Name, string? Message, DateTimeOffset Since);
+
+/// <summary>The game's process, which force close ends. Responding is false while Windows calls it "Not responding".</summary>
+public sealed record StatusGameProcess(string Name, int Pid, bool Responding);

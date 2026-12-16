@@ -61,6 +61,8 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 | `POST /v1/pair` `{"code":"123456","deviceName":"Pocket Max"}` | pairing code | `200 {"token","deviceId","pcName"}`; `409 pairing_closed`; `401 wrong_code` (5 wrong codes close the window) |
 | `GET /v1/status` | `Bearer <token>` | See below |
 | `POST /v1/sleep` | `Bearer <token>` | `202 {"accepted":true,"delayMs":2000}`, then the PC sleeps |
+| `POST /v1/games/launch` `{"uuid","width","height","fps","hdr","replace"}` | `Bearer <token>` | `202 {"accepted":true,"state":"starting"}`; `200 {…,"alreadyRunning":true}` when that game already runs; `409 game_running` (with `running`) when another game runs and `replace` isn't true; `409 apollo_login_missing` / `apollo_login_rejected`; `503 apollo_unreachable`; `502 apollo_refused` with Apollo's message |
+| `POST /v1/games/kill` | `Bearer <token>` | `200 {"killed","apolloClosed","process":{"name","pid"}}`; `409 nothing_running`; `502 kill_failed` |
 
 `GET /v1/status`, schema 1 (fields are only ever added):
 
@@ -84,7 +86,9 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
     "client": "Pocket Max",
     "since": "2026-12-15T09:12:03+00:00"
   },
-  "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null }
+  "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null },
+  "launch": { "state": "ready", "uuid": "<Apollo app UUID>", "name": "Hades", "message": null, "since": "2026-12-15T09:11:40+00:00" },
+  "gameProcess": { "name": "Hades", "pid": 18244, "responding": true }
 }
 ```
 
@@ -93,6 +97,16 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 - `apollo.watchdog.health`: `ok`, `waiting`, `recovering`, `gave_up`, `missing`, `disabled`.
 - `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit.
 - `autoSleep.sleepAt` is set while idle sleep is counting down.
+- `launch` is the last launch from the handheld, null when there was none in the last two minutes: `starting` until the game's window shows (or 60 s pass), then `ready`; or `failed` with Apollo's `message`.
+- `gameProcess` is the process **Force close** ends: the process behind the foreground window since the game started (never a window that was open before it, nor Windows, Playnite, Apollo or a store launcher). `responding` is false while Windows shows it as "Not responding". Null when unknown, and always for Desktop.
+
+### One-tap launch and force close
+
+These need Apollo's web login: click **Apollo web login** in the window and enter the user name and password of Apollo's web page. PocketHub checks them with Apollo and keeps the password encrypted for your Windows user.
+
+- **Launch** asks Apollo itself to start the app (Apollo's `POST /api/apps/launch` on this PC) on a virtual display at the handheld's stream size, so the game is already loading while the handheld connects, and the stream that follows resumes it instead of starting it again. Until a client connects, the game counts as paused, so idle sleep still applies if no stream follows.
+- **Force close** ends the game's process and its children, then asks Apollo to close the app (`POST /api/apps/close`) so the next launch starts clean. Either part alone is enough.
+- Apollo keeps one web session at a time. Signing in to Apollo's web page in a browser ends PocketHub's session; PocketHub signs in again the next time it needs to, which in turn signs the browser out.
 
 Every route refuses callers outside loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 (Tailscale), fc00::/7 and fe80::/10, the same rules as the handheld's `PrivateEndpoints`. Plain HTTP is used, like UpSnap; Tailscale encrypts away from home.
 
