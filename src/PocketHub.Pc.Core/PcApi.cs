@@ -19,7 +19,9 @@ public sealed record PcPlatform(
     IPowerControl Power,
     IUserActivity Activity,
     TimeProvider Time,
-    IApolloFiles? Files = null);
+    IApolloFiles? Files = null,
+    IApolloControl? ApolloControl = null,
+    IGameProcesses? GameProcesses = null);
 
 public static class PcApi
 {
@@ -75,11 +77,15 @@ public static class PcApi
         builder.Services.AddSingleton<PcSupervisor>();
         builder.Services.AddSingleton(sp => new AppLibrary(platform.Files, platform.Time, sp.GetRequiredService<ILogger<AppLibrary>>()));
         builder.Services.AddSingleton<EventHub>();
-        // Tests drive the checks by hand through PcSupervisor.TickAsync and AppLibrary.RefreshAsync instead of the timers.
+        builder.Services.AddSingleton(sp => new GameControl(
+            sp.GetRequiredService<StreamTracker>(), platform.Time, sp.GetRequiredService<ILogger<GameControl>>(),
+            platform.ApolloControl, platform.GameProcesses));
+        // Tests drive the checks by hand through PcSupervisor.TickAsync, AppLibrary.RefreshAsync and GameControl.Tick instead of the timers.
         if (runChecks)
         {
             builder.Services.AddHostedService(sp => sp.GetRequiredService<PcSupervisor>());
             builder.Services.AddHostedService(sp => sp.GetRequiredService<AppLibrary>());
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<GameControl>());
         }
 
         var app = builder.Build();
@@ -139,8 +145,8 @@ public static class PcApi
             return Results.NoContent();
         });
 
-        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library) =>
-            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current)));
+        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, GameControl games) =>
+            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current, games)));
 
         // The PC game library: Apollo's app list, which Playnite's Apollo sync fills. ETag is the revision.
         app.MapGet("/v1/library", async (HttpContext context, Pairing pairing, AppLibrary library) =>
@@ -167,7 +173,7 @@ public static class PcApi
 
         // Server-sent events: "hello" with the full status first, then "stream" and "library" as they happen.
         app.MapGet("/v1/events", async (HttpContext context, Pairing pairing, EventHub hub, PcSupervisor supervisor,
-            IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, IHostApplicationLifetime lifetime) =>
+            IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, GameControl games, IHostApplicationLifetime lifetime) =>
         {
             if (Authorized(context, pairing) is { } denied)
             {
@@ -196,7 +202,7 @@ public static class PcApi
 
             try
             {
-                var hello = StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current);
+                var hello = StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current, games);
                 await Send($"retry: 5000\n{Frame(new PcEvent("hello", hello))}");
                 while (!stop.IsCancellationRequested)
                 {
@@ -222,6 +228,41 @@ public static class PcApi
             {
                 // Connection dropped mid-write.
             }
+        });
+
+        // One-tap launch: Apollo starts the game now, at the handheld's stream size; the stream that follows resumes it.
+        app.MapPost("/v1/games/launch", async (HttpContext context, LaunchRequest? body, Pairing pairing, GameControl games) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            var uuid = Blank(body?.Uuid);
+            if (uuid is null || uuid.Length > 64) return Error(StatusCodes.Status400BadRequest, "bad_request", "Say which game to start (its Apollo app UUID).");
+            var display = LaunchDisplay.From(body!.Width, body.Height, body.Fps, body.Hdr);
+            var result = await games.LaunchAsync(uuid, display, body.Replace ?? false, context.RequestAborted);
+            return result.Outcome switch
+            {
+                LaunchOutcome.Started => Results.Json(new { accepted = true, state = LaunchPhase.Starting }, statusCode: StatusCodes.Status202Accepted),
+                LaunchOutcome.AlreadyRunning => Results.Json(new { accepted = true, state = LaunchPhase.Ready, alreadyRunning = true }),
+                LaunchOutcome.OtherGameRunning => Results.Json(new { error = "game_running", message = result.Message, running = result.Running }, statusCode: StatusCodes.Status409Conflict),
+                LaunchOutcome.ApolloLoginMissing => Error(StatusCodes.Status409Conflict, "apollo_login_missing", result.Message ?? "Save Apollo's web login in PocketHub PC first."),
+                LaunchOutcome.ApolloLoginRejected => Error(StatusCodes.Status409Conflict, "apollo_login_rejected", result.Message ?? "Apollo refused the saved web login."),
+                LaunchOutcome.ApolloUnreachable => Error(StatusCodes.Status503ServiceUnavailable, "apollo_unreachable", result.Message ?? "Apollo isn't answering."),
+                LaunchOutcome.NotAvailable => Error(StatusCodes.Status501NotImplemented, "not_available", result.Message ?? "This PC can't start games."),
+                _ => Error(StatusCodes.Status502BadGateway, "apollo_refused", result.Message ?? "Apollo couldn't start the game."),
+            };
+        });
+
+        // Force close a frozen game: ends the game's process and tells Apollo to close the app.
+        app.MapPost("/v1/games/kill", async (HttpContext context, Pairing pairing, GameControl games) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            var result = await games.KillAsync(context.RequestAborted);
+            var process = result.Process is { } p ? new { name = p.Name, pid = p.Pid } : null;
+            return result.Outcome switch
+            {
+                KillOutcome.Killed or KillOutcome.ClosedByApollo => Results.Json(new { killed = result.Outcome == KillOutcome.Killed, apolloClosed = result.ApolloClosed, process }),
+                KillOutcome.NothingRunning => Error(StatusCodes.Status409Conflict, "nothing_running", result.Message ?? "Nothing is running on the PC."),
+                _ => Error(StatusCodes.Status502BadGateway, "kill_failed", result.Message ?? "PocketHub couldn't close the game."),
+            };
         });
 
         app.MapPost("/v1/sleep", (HttpContext context, Pairing pairing, PcSupervisor supervisor) =>
@@ -311,6 +352,7 @@ public static class PcApi
     }
 }
 
+public sealed record LaunchRequest(string? Uuid, int? Width, int? Height, int? Fps, bool? Hdr, bool? Replace);
 public sealed record LibraryResponse(int Schema, string Revision, string Source, LibraryProblem? Problem, IReadOnlyList<LibraryGame> Games);
 public sealed record PairRequest(string? Code, string? DeviceName);
 public sealed record PairResponse(string Token, string DeviceId, string PcName);

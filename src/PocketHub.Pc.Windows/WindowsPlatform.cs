@@ -137,3 +137,108 @@ internal sealed class WindowsApolloService : IApolloService, IApolloFiles
         return exe > 0 ? text[..(exe + 4)] : text;
     }
 }
+
+/// <summary>The game is the process behind the foreground window; ending it ends its children too.</summary>
+internal sealed class WindowsGameProcesses : IGameProcesses
+{
+    public GameProcess? Foreground()
+    {
+        var window = Native.GetForegroundWindow();
+        if (window == IntPtr.Zero) return null;
+        Native.GetWindowThreadProcessId(window, out var pid);
+        if (pid == 0) return null;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            return Describe(process);
+        }
+        catch (ArgumentException)
+        {
+            return null; // exited in between
+        }
+    }
+
+    public bool IsAlive(GameProcess game)
+    {
+        using var process = Open(game);
+        return process is not null;
+    }
+
+    public bool IsResponding(GameProcess game)
+    {
+        using var process = Open(game);
+        if (process is null) return true;
+        var window = process.MainWindowHandle;
+        // IsHungAppWindow doesn't wait on the window, unlike Process.Responding.
+        return window == IntPtr.Zero || !Native.IsHungAppWindow(window);
+    }
+
+    public bool Kill(GameProcess game)
+    {
+        using var process = Open(game);
+        if (process is null) return true;
+        process.Kill(entireProcessTree: true);
+        return process.WaitForExit(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>The same process as [game] (same id and start time), or null when it has exited.</summary>
+    private static Process? Open(GameProcess game)
+    {
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(game.Pid);
+            if (!process.HasExited && Started(process) == game.StartedAt) return process;
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+        }
+        process?.Dispose();
+        return null;
+    }
+
+    private static GameProcess? Describe(Process process)
+    {
+        try
+        {
+            string? path = null;
+            try
+            {
+                path = process.MainModule?.FileName;
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                // Protected or 32/64-bit mismatch: the name is enough.
+            }
+            return new GameProcess(process.Id, process.ProcessName, Started(process), path);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static DateTimeOffset Started(Process process) => new(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
+}
+
+/// <summary>Keeps Apollo's web password encrypted for this Windows user.</summary>
+internal static class WebPassword
+{
+    public static string Protect(string password) =>
+        password.Length == 0 ? "" : Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(
+            System.Text.Encoding.UTF8.GetBytes(password), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+
+    public static string? Unprotect(string protectedValue)
+    {
+        if (protectedValue.Length == 0) return null;
+        try
+        {
+            return System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(
+                Convert.FromBase64String(protectedValue), null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+        }
+        catch (Exception e) when (e is FormatException or System.Security.Cryptography.CryptographicException)
+        {
+            return null;
+        }
+    }
+}

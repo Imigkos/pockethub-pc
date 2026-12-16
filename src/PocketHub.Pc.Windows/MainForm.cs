@@ -22,6 +22,8 @@ internal sealed class MainForm : Form
     private readonly Label _admin = Theme.Text(font: Theme.Small, color: Theme.Muted);
     private readonly PillButton _restartElevated = new("Restart as administrator") { Visible = false };
     private readonly Label _apolloHook = Theme.Text();
+    private readonly Label _apolloLogin = Theme.Text();
+    private readonly PillButton _apolloLoginButton = new("Apollo web login");
     private readonly PillButton _connectApollo = new("Connect to Apollo", primary: true);
     private readonly Toggle _sol = new("Answer UpSnap's Sleep button (replaces SOL)");
     private readonly Label _solDetails = Theme.Text(font: Theme.Small, color: Theme.Muted);
@@ -233,11 +235,19 @@ internal sealed class MainForm : Form
         var content = Column();
         content.Controls.Add(_apolloHook);
         content.Controls.Add(_connectApollo);
+        content.Controls.Add(_apolloLogin);
+        content.Controls.Add(_apolloLoginButton);
         content.Controls.Add(_watchdog);
         content.Controls.Add(_startup);
         content.Controls.Add(Row(Spacer(50), _admin));
         content.Controls.Add(Row(Spacer(50), _restartElevated));
         _connectApollo.Click += (_, _) => OnConnectApollo();
+        _apolloLoginButton.Click += (_, _) =>
+        {
+            using var dialog = new ApolloLoginForm(_app);
+            dialog.ShowDialog(this);
+            RefreshAll();
+        };
         _watchdog.CheckedChanged += (_, _) => Change(() =>
             _app.Settings.Update(s => s with { Apollo = s.Apollo with { WatchdogEnabled = _watchdog.Checked } }));
         _startup.CheckedChanged += (_, _) => Change(OnStartupChanged);
@@ -386,6 +396,11 @@ internal sealed class MainForm : Form
             _apolloHook.Text = hooked ? "Apollo tells PocketHub when streams start and end." : "Apollo isn't connected yet.";
             _apolloHook.ForeColor = hooked ? Theme.Foreground : Theme.Warning;
             _connectApollo.Visible = !hooked;
+            var login = settings.Apollo.HasWebLogin;
+            _apolloLogin.Text = login
+                ? $"The handheld can start and force close games (Apollo login \"{settings.Apollo.WebUser}\")."
+                : "Save Apollo's web login so the handheld can start and force close games.";
+            _apolloLogin.ForeColor = login ? Theme.Foreground : Theme.Muted;
         }
         finally
         {
