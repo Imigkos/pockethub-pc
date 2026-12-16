@@ -125,9 +125,18 @@ public static class PcApi
             return result.Outcome switch
             {
                 PairOutcome.Paired => Results.Json(new PairResponse(result.Token!, result.Device!.Id, Environment.MachineName)),
-                PairOutcome.NotOpen => Error(StatusCodes.Status409Conflict, "pairing_closed", "Open Pair handheld in the PocketHub tray menu first."),
+                PairOutcome.NotOpen => Error(StatusCodes.Status409Conflict, "pairing_closed", "Click Pair a handheld in PocketHub PC first."),
                 _ => Error(StatusCodes.Status401Unauthorized, "wrong_code", "That code is not right."),
             };
+        });
+
+        // The handheld forgets this PC: remove its own pairing, so the PC's list matches. Only the caller's token is revoked.
+        app.MapDelete("/v1/pair", (HttpContext context, Pairing pairing) =>
+        {
+            var device = pairing.Authenticate(BearerToken(context));
+            if (device is null) return Error(StatusCodes.Status401Unauthorized, "unauthorized", "Pair this handheld with the PC first.");
+            pairing.Unpair(device);
+            return Results.NoContent();
         });
 
         app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library) =>
@@ -222,6 +231,13 @@ public static class PcApi
             return Results.Json(new { accepted = true, delayMs = (int)PcSupervisor.SleepDelay.TotalMilliseconds }, statusCode: StatusCodes.Status202Accepted);
         });
 
+        // Home's "Stop" next to "PC sleeps at hh:mm": calls off the idle sleep that follows the last stream.
+        app.MapPost("/v1/sleep/cancel", (HttpContext context, Pairing pairing, PcSupervisor supervisor) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            return Results.Json(new { cancelled = supervisor.CancelIdleSleep(IdleSleepCanceller.Handheld) });
+        });
+
         // UpSnap's Sleep-On-LAN call. Same contract as sol.exe: 200 with {"message": ...}.
         app.MapGet("/sleep", (HttpContext context, SettingsStore settings, PcSupervisor supervisor) =>
         {
@@ -254,12 +270,16 @@ public static class PcApi
 
     private static IResult? Authorized(HttpContext context, Pairing pairing)
     {
-        var header = context.Request.Headers.Authorization.ToString();
-        const string prefix = "Bearer ";
-        var token = header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? header[prefix.Length..].Trim() : null;
-        return pairing.Authenticate(token) is null
+        return pairing.Authenticate(BearerToken(context)) is null
             ? Error(StatusCodes.Status401Unauthorized, "unauthorized", "Pair this handheld with the PC first.")
             : null;
+    }
+
+    private static string? BearerToken(HttpContext context)
+    {
+        var header = context.Request.Headers.Authorization.ToString();
+        const string prefix = "Bearer ";
+        return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? header[prefix.Length..].Trim() : null;
     }
 
     private static bool BasicAuthMatches(HttpRequest request, string user, string password)

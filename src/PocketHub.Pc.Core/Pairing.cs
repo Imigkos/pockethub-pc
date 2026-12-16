@@ -93,8 +93,18 @@ public sealed class Pairing
         return match;
     }
 
+    /// <summary>Raised when a handheld unpairs itself, so the tray can say so.</summary>
+    public event Action<PairedDevice>? Unpaired;
+
     public void Revoke(string deviceId) =>
         _settings.Update(s => s with { Devices = s.Devices.Where(d => d.Id != deviceId).ToList() });
+
+    /// <summary>The handheld asked to be forgotten (DELETE /v1/pair).</summary>
+    public void Unpair(PairedDevice device)
+    {
+        Revoke(device.Id);
+        Unpaired?.Invoke(device);
+    }
 
     private static string CleanName(string? name)
     {
