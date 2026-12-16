@@ -33,6 +33,12 @@ internal sealed class MainForm : Form
     private readonly Label _updateStatus = Theme.Text(font: Theme.Small, color: Theme.Muted);
     private readonly PillButton _saveUpdate = new("Save and check");
     private readonly PillButton _installUpdate = new("Install update", primary: true) { Visible = false };
+    private readonly FlowLayoutPanel _updateFields = Column();
+    private readonly LinkLabel _editUpdates = Theme.Link("Change update settings");
+    private readonly StatusChip _chip = new();
+    private readonly Panel _header = new() { Height = 64, BackColor = Theme.Background, Margin = new Padding(0, 0, 0, 14) };
+    private Card? _handheldsCard;
+    private bool _editingUpdates;
 
     private FlowLayoutPanel[] _columns = [];
     private bool _updating;
@@ -59,7 +65,7 @@ internal sealed class MainForm : Form
         left.BackColor = Theme.Background;
         left.Margin = new Padding(0, 0, 12, 0);
         left.Controls.Add(new Card("Now", StatusContent()));
-        left.Controls.Add(new Card("Handhelds", HandheldContent()));
+        left.Controls.Add(_handheldsCard = new Card("Handhelds", HandheldContent()));
         left.Controls.Add(new Card("Updates", UpdateContent()));
         var right = Column();
         right.BackColor = Theme.Background;
@@ -75,7 +81,11 @@ internal sealed class MainForm : Form
         page.Controls.Add(columns);
         page.Controls.Add(Footer());
         Controls.Add(page);
-        _app.UpdateChanged += RefreshUpdates;
+        _app.UpdateChanged += () =>
+        {
+            RefreshUpdates();
+            EqualizeCards();
+        };
 
         _app.Settings.Changed += _ => BeginInvokeIfReady(RefreshAll);
         _refresh = new System.Windows.Forms.Timer { Interval = 2000 };
@@ -102,14 +112,32 @@ internal sealed class MainForm : Form
         Theme.DarkTitleBar(this);
     }
 
-    /// <summary>Gives the cards in each column the width of the widest one.</summary>
+    /// <summary>
+    /// Gives the cards in each column the width of the widest one, stretches the last card of the shorter column so
+    /// both columns end on one line, and spreads the header across the top.
+    /// </summary>
     private void EqualizeCards()
     {
-        foreach (var column in _columns)
+        var width = 0;
+        var heights = new int[_columns.Length];
+        for (var i = 0; i < _columns.Length; i++)
         {
-            var cards = column.Controls.OfType<Card>().ToList();
-            var width = cards.Count == 0 ? 0 : cards.Max(c => c.ContentWidth);
-            foreach (var card in cards) card.MinWidth = Math.Max(470, width);
+            var cards = _columns[i].Controls.OfType<Card>().ToList();
+            if (cards.Count == 0) continue;
+            var columnWidth = Math.Max(470, cards.Max(c => c.ContentWidth));
+            foreach (var card in cards) card.MinWidth = columnWidth;
+            heights[i] = cards.Sum(c => c.NaturalHeight + c.Margin.Vertical);
+            width += columnWidth + _columns[i].Margin.Horizontal;
+        }
+        var tallest = heights.Length == 0 ? 0 : heights.Max();
+        for (var i = 0; i < _columns.Length; i++)
+        {
+            if (_columns[i].Controls.OfType<Card>().LastOrDefault() is { } last) last.ExtraHeight = tallest - heights[i];
+        }
+        if (_header.Width != width)
+        {
+            _header.Width = width;
+            _chip.Left = width - _chip.Width;
         }
     }
 
@@ -150,12 +178,16 @@ internal sealed class MainForm : Form
 
     private Control Header()
     {
-        var header = Column();
-        header.BackColor = Theme.Background;
-        header.Margin = new Padding(4, 0, 0, 14);
-        header.Controls.Add(Theme.Text("PocketHub PC", Theme.Title));
-        header.Controls.Add(Theme.Text($"{Environment.MachineName}  ·  version {PcApi.Version}", Theme.Small, Theme.Muted));
-        return header;
+        var title = Theme.Text("PocketHub PC", Theme.Title);
+        title.Location = new Point(0, 0);
+        var subtitle = Theme.Text($"{Environment.MachineName}  ·  version {PcApi.Version}", Theme.Small, Theme.Muted);
+        subtitle.Location = new Point(2, 38);
+        _chip.Top = 10;
+        _chip.SizeChanged += (_, _) => _chip.Left = _header.Width - _chip.Width;
+        _header.Controls.Add(title);
+        _header.Controls.Add(subtitle);
+        _header.Controls.Add(_chip);
+        return _header;
     }
 
     private Control StatusContent()
@@ -226,19 +258,33 @@ internal sealed class MainForm : Form
     private Control UpdateContent()
     {
         var content = Column();
-        content.Controls.Add(Theme.Text("hserver bridge address", Theme.Small, Theme.Muted));
-        content.Controls.Add(_bridgeUrl);
-        content.Controls.Add(Theme.Text("Read token (the one the handheld uses)", Theme.Small, Theme.Muted));
-        content.Controls.Add(_readToken);
         content.Controls.Add(_updateStatus);
-        content.Controls.Add(Row(_saveUpdate, _installUpdate));
+        _updateFields.Margin = new Padding(0, 6, 0, 0);
+        _updateFields.Controls.Add(Theme.Text("hserver bridge address", Theme.Small, Theme.Muted));
+        _updateFields.Controls.Add(Theme.Field(_bridgeUrl));
+        _updateFields.Controls.Add(Theme.Text("Read token (the one the handheld uses)", Theme.Small, Theme.Muted));
+        _updateFields.Controls.Add(Theme.Field(_readToken));
+        content.Controls.Add(_updateFields);
+        content.Controls.Add(Row(_saveUpdate, _installUpdate, _editUpdates));
+        _updateStatus.Margin = new Padding(0, 0, 0, 4);
         _bridgeUrl.PlaceholderText = "http://100.96.25.125:8092";
+        _editUpdates.LinkClicked += (_, _) =>
+        {
+            _editingUpdates = !_editingUpdates;
+            RefreshAll();
+            if (_editingUpdates) _bridgeUrl.Focus();
+        };
         _saveUpdate.Click += async (_, _) =>
         {
             _saveUpdate.Enabled = false;
             try
             {
-                ShowError(await _app.SaveUpdateSettingsAsync(_bridgeUrl.Text, _readToken.Text));
+                var error = await _app.SaveUpdateSettingsAsync(_bridgeUrl.Text, _readToken.Text);
+                if (!ShowError(error) && _app.Settings.Current.Update.BridgeUrl.Length > 0)
+                {
+                    _editingUpdates = false;
+                    RefreshAll();
+                }
             }
             finally
             {
@@ -262,7 +308,15 @@ internal sealed class MainForm : Form
     private void RefreshUpdates()
     {
         if (IsDisposed) return;
-        _updateStatus.Text = _app.UpdateStatus.Length > 0 ? _app.UpdateStatus : $"Version {PcApi.Version}.";
+        var configured = _app.Settings.Current.Update.BridgeUrl.Length > 0;
+        _updateStatus.Text = _app.UpdateStatus.Length > 0 ? _app.UpdateStatus
+            : configured ? "Checks for updates twice a day through hserver."
+            : "Add hserver's bridge address to get updates.";
+        // Once the bridge is set, the fields fold away behind a link, so the card stays short.
+        var showFields = !configured || _editingUpdates;
+        _updateFields.Visible = _saveUpdate.Visible = showFields;
+        _editUpdates.Visible = configured;
+        _editUpdates.Text = _editingUpdates ? "Cancel" : "Change update settings";
         _installUpdate.Visible = _app.AvailableUpdate is not null;
         _installUpdate.Text = _app.AvailableUpdate is { } update ? $"Install {update.Version}" : "Install update";
         _saveUpdate.Enabled = _installUpdate.Enabled = !_app.UpdateBusy;
@@ -270,19 +324,30 @@ internal sealed class MainForm : Form
 
     private Control Footer()
     {
-        var log = new LinkLabel
-        {
-            Text = "Open log",
-            AutoSize = true,
-            Font = Theme.Small,
-            LinkColor = Theme.Muted,
-            ActiveLinkColor = Theme.Accent,
-            LinkBehavior = LinkBehavior.HoverUnderline,
-            BackColor = Theme.Background,
-            Margin = new Padding(4, 0, 0, 8),
-        };
+        var log = Theme.Link("Open log", Theme.Background);
+        log.LinkColor = log.VisitedLinkColor = Theme.Muted;
         log.LinkClicked += (_, _) => _app.OpenLog();
-        return log;
+        var apollo = Theme.Link("Apollo's web settings", Theme.Background);
+        apollo.LinkColor = apollo.VisitedLinkColor = Theme.Muted;
+        apollo.LinkClicked += (_, _) => OpenUrl("https://localhost:47990");
+        var port = Theme.Text($"Handhelds reach this PC on port {_app.Settings.Current.Port}", Theme.Small, Theme.Muted);
+        port.Margin = new Padding(0, 3, 0, 3);
+        var footer = Row(log, apollo, port);
+        footer.BackColor = Theme.Background;
+        footer.Margin = new Padding(0, 0, 0, 8);
+        return footer;
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // No browser registered; nothing useful to do.
+        }
     }
 
     private void AddIdleChoice(FlowLayoutPanel row, string text, int minutes)
@@ -317,6 +382,7 @@ internal sealed class MainForm : Form
             _solDetails.Visible = _copyPassword.Visible = settings.SolCompat.Enabled;
 
             _devices.Controls.Clear();
+            if (_handheldsCard is not null) _handheldsCard.Badge = settings.Devices.Count > 0 ? $"{settings.Devices.Count} PAIRED" : "";
             if (settings.Devices.Count == 0)
                 _devices.Controls.Add(Theme.Text("No handheld paired yet.", color: Theme.Muted));
             foreach (var device in settings.Devices)
@@ -355,8 +421,12 @@ internal sealed class MainForm : Form
                 _app.Pairing.Revoke(device.Id);
         };
         var name = Theme.Text(device.Name, Theme.Strong);
-        name.MinimumSize = new Size(160, 0);
-        return Row(name, Theme.Text($"paired {device.PairedAt.LocalDateTime:d}", Theme.Small, Theme.Muted), remove);
+        name.MinimumSize = new Size(150, 0);
+        name.MaximumSize = new Size(150, 0);
+        name.AutoEllipsis = true;
+        var when = Theme.Text($"Paired {device.PairedAt.LocalDateTime:d}", Theme.Small, Theme.Muted);
+        when.MinimumSize = new Size(170, 0);
+        return Row(new StatusDot { DotColor = Theme.Secondary }, name, when, remove);
     }
 
     private void RefreshStatus()
@@ -374,8 +444,16 @@ internal sealed class MainForm : Form
         var stream = _app.Supervisor?.Stream.Snapshot;
         _stream.Text = _app.StreamText();
         _streamDot.DotColor = stream?.Active == true ? Theme.Accent : Theme.Raised;
-        _autoSleep.Text = "Sleep after stream: " + _app.AutoSleepText();
-        _keepAwake.Visible = _app.Supervisor?.IdleSleep.SleepAt is not null;
+        var sleepSoon = _app.Supervisor?.IdleSleep.SleepAt is not null;
+        _autoSleep.Text = "Auto-sleep: " + _app.AutoSleepText();
+        _autoSleep.ForeColor = sleepSoon ? Theme.Warning : Theme.Muted;
+        _keepAwake.Visible = sleepSoon;
+
+        if (_app.Supervisor is null) _chip.SetStatus("Not listening", Theme.Warning);
+        else if (stream?.Active == true) _chip.SetStatus("Streaming", Theme.Accent);
+        else if (sleepSoon) _chip.SetStatus("Sleeping soon", Theme.Warning);
+        else if (watchdog?.ApolloReady == true) _chip.SetStatus("Ready to stream", Theme.Secondary);
+        else _chip.SetStatus("Apollo offline", Theme.Warning);
 
         var elevated = WindowsSetup.IsElevated;
         _admin.Text = elevated ? "Running as administrator." : "Not running as administrator, so Apollo can't be restarted.";

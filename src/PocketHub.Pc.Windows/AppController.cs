@@ -30,6 +30,7 @@ internal sealed class AppController : IDisposable
         ApolloWeb = new ApolloWebClient(() => Settings.Current.Apollo.WebUrl, SavedWebLogin);
 
         Pairing.Paired += device => OnUi(() => Notify?.Invoke("Handheld paired", $"{device.Name} can now see and sleep this PC.", false));
+        Pairing.Unpaired += device => OnUi(() => Notify?.Invoke("Handheld removed", $"{device.Name} forgot this PC.", false));
         Settings.Changed += _ => OnUi(RestartHostIfNeeded);
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
@@ -217,6 +218,7 @@ internal sealed class AppController : IDisposable
                 new WindowsPower(),
                 new WindowsUserActivity(),
                 TimeProvider.System,
+                Apollo,
                 ApolloWeb,
                 new WindowsGameProcesses());
             var host = PcApi.Build(Settings, Pairing, platform, IPAddress.IPv6Any,
@@ -232,6 +234,11 @@ internal sealed class AppController : IDisposable
                     ? "Apollo was stopped, so PocketHub started it again."
                     : "Apollo stopped answering, so PocketHub restarted it.", false));
             supervisor.Sleeping += reason => Log.Info($"Sleeping, asked by {reason}");
+            supervisor.IdleSleepCancelled += by =>
+            {
+                if (by == IdleSleepCanceller.Handheld)
+                    OnUi(() => Notify?.Invoke("Staying awake", "Your handheld stopped the sleep. The PC stays on until after the next stream.", false));
+            };
             Supervisor = supervisor;
         }
         catch (Exception e)

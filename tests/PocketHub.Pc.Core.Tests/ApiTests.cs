@@ -116,6 +116,21 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Handheld_can_unpair_itself()
+    {
+        var token = await PairAsync();
+        var other = await PairAsync();
+        Assert.Equal(2, _settings.Current.Devices.Count);
+
+        var response = await _http.SendAsync(Authed(HttpMethod.Delete, "/v1/pair", token));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Single(_settings.Current.Devices);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Authed(HttpMethod.Get, "/v1/status", token))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(Authed(HttpMethod.Get, "/v1/status", other))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Authed(HttpMethod.Delete, "/v1/pair", token))).StatusCode);
+    }
+
+    [Fact]
     public async Task Status_reports_apollo_and_the_streamed_game()
     {
         var token = await PairAsync();
@@ -234,6 +249,84 @@ public sealed class ApiTests : IAsyncLifetime
         await supervisor.TickAsync(default);
         _time.Advance(PcSupervisor.SleepDelay);
         Assert.Equal(1, _power.Sleeps);
+    }
+
+    [Fact]
+    public async Task Handheld_can_stop_the_idle_sleep()
+    {
+        var token = await PairAsync();
+        var supervisor = _app.Services.GetRequiredService<PcSupervisor>();
+        IdleSleepCanceller? cancelledBy = null;
+        supervisor.IdleSleepCancelled += by => cancelledBy = by;
+        await PostHookAsync(new { @event = "start", appName = "Hades" });
+        await PostHookAsync(new { @event = "stop", appName = "Hades" });
+        _activity.IdleTime = TimeSpan.FromHours(1);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await supervisor.TickAsync(default);
+        Assert.NotNull(await SleepAtAsync(token));
+
+        var response = await _http.SendAsync(Authed(HttpMethod.Post, "/v1/sleep/cancel", token));
+        response.EnsureSuccessStatusCode();
+        Assert.True((await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cancelled").GetBoolean());
+        Assert.Equal(IdleSleepCanceller.Handheld, cancelledBy);
+        Assert.Null(await SleepAtAsync(token));
+
+        // Stays awake past the old deadline; nothing left to cancel.
+        _time.Advance(TimeSpan.FromHours(1));
+        await supervisor.TickAsync(default);
+        _time.Advance(PcSupervisor.SleepDelay);
+        Assert.Equal(0, _power.Sleeps);
+        var again = await _http.SendAsync(Authed(HttpMethod.Post, "/v1/sleep/cancel", token));
+        Assert.False((await again.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cancelled").GetBoolean());
+
+        // The next stream arms it again.
+        await PostHookAsync(new { @event = "start", appName = "Hades" });
+        await PostHookAsync(new { @event = "stop", appName = "Hades" });
+        _time.Advance(TimeSpan.FromMinutes(21));
+        await supervisor.TickAsync(default);
+        _time.Advance(PcSupervisor.SleepDelay);
+        Assert.Equal(1, _power.Sleeps);
+    }
+
+    [Fact]
+    public async Task Stopping_idle_sleep_in_its_last_seconds_still_works()
+    {
+        var token = await PairAsync();
+        var supervisor = _app.Services.GetRequiredService<PcSupervisor>();
+        await PostHookAsync(new { @event = "stop", appName = "Hades" });
+        _activity.IdleTime = TimeSpan.FromHours(1);
+        _time.Advance(TimeSpan.FromMinutes(21));
+        await supervisor.TickAsync(default);
+        Assert.True(supervisor.SleepPending);
+
+        await _http.SendAsync(Authed(HttpMethod.Post, "/v1/sleep/cancel", token));
+        _time.Advance(PcSupervisor.SleepDelay);
+        Assert.Equal(0, _power.Sleeps);
+        Assert.False(supervisor.SleepPending);
+    }
+
+    [Fact]
+    public async Task Stopping_sleep_never_cancels_a_sleep_someone_asked_for()
+    {
+        var token = await PairAsync();
+        await _http.SendAsync(Authed(HttpMethod.Post, "/v1/sleep", token));
+        await _http.SendAsync(Authed(HttpMethod.Post, "/v1/sleep/cancel", token));
+        _time.Advance(PcSupervisor.SleepDelay);
+        Assert.Equal(1, _power.Sleeps);
+    }
+
+    [Fact]
+    public async Task Stopping_sleep_needs_a_paired_token()
+    {
+        var response = await _http.PostAsync("/v1/sleep/cancel", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    private async Task<JsonElement?> SleepAtAsync(string token)
+    {
+        var response = await _http.SendAsync(Authed(HttpMethod.Get, "/v1/status", token));
+        var sleepAt = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("autoSleep").GetProperty("sleepAt");
+        return sleepAt.ValueKind == JsonValueKind.Null ? null : sleepAt;
     }
 
     [Fact]

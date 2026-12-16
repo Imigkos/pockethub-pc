@@ -15,7 +15,7 @@ internal sealed class WindowsUserActivity : IUserActivity
 }
 
 /// <summary>Controls Apollo's Windows service. Starting and restarting need the elevated (Start with Windows) app.</summary>
-internal sealed class WindowsApolloService : IApolloService
+internal sealed class WindowsApolloService : IApolloService, IApolloFiles
 {
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(30);
     private readonly Func<string> _serviceName;

@@ -389,7 +389,7 @@ public sealed class GameApiTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _app = PcApi.Build(_settings, _pairing,
-            new PcPlatform(_apollo, _apollo, new FakePower(), new FakeActivity(), _time, _control, _processes),
+            new PcPlatform(_apollo, _apollo, new FakePower(), new FakeActivity(), _time, ApolloControl: _control, GameProcesses: _processes),
             IPAddress.Loopback, portOverride: _port, runChecks: false);
         await _app.StartAsync();
         _http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{_port}") };
