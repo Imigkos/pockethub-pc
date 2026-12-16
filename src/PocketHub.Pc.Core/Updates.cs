@@ -108,13 +108,20 @@ public sealed partial class UpdateClient
             {
                 var buffer = new byte[81920];
                 int read;
+                var lastPercent = -1;
                 while ((read = await body.ReadAsync(buffer, timeout.Token)) > 0)
                 {
                     total += read;
                     if (total > info.Size) throw new UpdateException("The download is larger than announced.");
                     sha.AppendData(buffer, 0, read);
                     await file.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
-                    progress?.Report((double)total / info.Size);
+                    // One report per whole percent: a report per chunk floods the window with a thousand repaints.
+                    var percent = (int)(total * 100 / info.Size);
+                    if (percent != lastPercent)
+                    {
+                        lastPercent = percent;
+                        progress?.Report(percent / 100.0);
+                    }
                 }
             }
             if (total != info.Size) throw new UpdateException("The download was cut short.");
