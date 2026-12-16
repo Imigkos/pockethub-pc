@@ -9,10 +9,12 @@ public sealed record StatusResponse(
     StatusPower Power,
     StatusApollo Apollo,
     StatusStream Stream,
-    StatusAutoSleep AutoSleep)
+    StatusAutoSleep AutoSleep,
+    StatusLibrary Library)
 {
-    public static StatusResponse Build(PcSupervisor supervisor, IUserActivity activity, PcSettings settings, DateTimeOffset now)
+    public static StatusResponse Build(PcSupervisor supervisor, IUserActivity activity, PcSettings settings, DateTimeOffset now, LibrarySnapshot? library = null)
     {
+        library ??= LibrarySnapshot.Empty;
         var watchdog = supervisor.Watchdog.Status;
         var stream = supervisor.Stream.Snapshot;
         var idle = supervisor.IdleSleep;
@@ -32,7 +34,8 @@ public sealed record StatusResponse(
                 watchdog.ServerInfo?.UniqueId,
                 new StatusWatchdog(settings.Apollo.WatchdogEnabled, watchdog.Health, watchdog.LastActionAt, watchdog.ActionsLastHour)),
             new StatusStream(stream.Active, stream.Game, stream.Client, stream.Since),
-            new StatusAutoSleep(settings.AutoSleep.Enabled, settings.AutoSleep.IdleMinutes, idle.SleepAt));
+            new StatusAutoSleep(settings.AutoSleep.Enabled, settings.AutoSleep.IdleMinutes, idle.SleepAt),
+            new StatusLibrary(library.Revision, library.Games.Count, library.Problem));
     }
 }
 
@@ -46,3 +49,6 @@ public sealed record StatusWatchdog(bool Enabled, WatchdogHealth Health, DateTim
 public sealed record StatusStream(bool Active, StreamGame? Game, string? Client, DateTimeOffset? Since);
 
 public sealed record StatusAutoSleep(bool Enabled, int IdleMinutes, DateTimeOffset? SleepAt);
+
+/// <summary>The library's revision, so a handheld that polls status knows when to fetch /v1/library again.</summary>
+public sealed record StatusLibrary(string Revision, int Games, LibraryProblem? Problem);

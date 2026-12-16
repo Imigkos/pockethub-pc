@@ -61,6 +61,9 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 | `POST /v1/pair` `{"code":"123456","deviceName":"Pocket Max"}` | pairing code | `200 {"token","deviceId","pcName"}`; `409 pairing_closed`; `401 wrong_code` (5 wrong codes close the window) |
 | `GET /v1/status` | `Bearer <token>` | See below |
 | `POST /v1/sleep` | `Bearer <token>` | `202 {"accepted":true,"delayMs":2000}`, then the PC sleeps |
+| `GET /v1/library` | `Bearer <token>` | The PC game library, see below. `ETag` is the revision; send it as `If-None-Match` to get `304` when nothing changed |
+| `GET /v1/library/covers/{sha256}` | `Bearer <token>` | The box art bytes (`image/png`, `image/jpeg` or `image/webp`, at most 3 MB), cacheable forever; `404` if no game has it |
+| `GET /v1/events` | `Bearer <token>` | Server-sent events, see below. `503 too_many_listeners` past 8 at once |
 
 `GET /v1/status`, schema 1 (fields are only ever added):
 
@@ -84,7 +87,8 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
     "client": "Pocket Max",
     "since": "2026-12-15T09:12:03+00:00"
   },
-  "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null }
+  "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null },
+  "library": { "revision": "3f9c0a1b2c3d4e5f", "games": 214, "problem": null }
 }
 ```
 
@@ -93,6 +97,53 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 - `apollo.watchdog.health`: `ok`, `waiting`, `recovering`, `gave_up`, `missing`, `disabled`.
 - `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit.
 - `autoSleep.sleepAt` is set while idle sleep is counting down.
+- `library.revision` changes whenever `/v1/library` would answer differently.
+
+### Library
+
+`GET /v1/library` serves Apollo's app list straight from its `apps.json` (the file `file_apps` in `sunshine.conf` names, by default `config\apps.json`), which Playnite's Apollo sync fills. The handheld no longer needs to be paired with Apollo, or the PC streaming, to see new games. The file is re-read within 5 seconds of a change.
+
+```json
+{
+  "schema": 1,
+  "revision": "3f9c0a1b2c3d4e5f",
+  "source": "apollo",
+  "problem": null,
+  "games": [
+    { "id": "AAAA…", "name": "Desktop", "uuid": "AAAA…", "playniteId": null, "cover": "<sha256>", "desktop": true },
+    { "id": "C5E1…", "name": "Hades", "uuid": "C5E1…", "playniteId": "0f6c2f1e-…", "cover": "<sha256>", "desktop": false },
+    { "id": "name:old game", "name": "Old Game", "uuid": null, "playniteId": null, "cover": null, "desktop": false }
+  ]
+}
+```
+
+- `id` is the handheld's cache key: Apollo's app UUID upper-case, else `name:` plus the lower-cased name. Launch and the running game use the same UUID.
+- `playniteId` is read from a `playnite://play/<id>` (or `playnite://playnite/start/<id>`) link in the app's command, when there is one.
+- `cover` is the SHA-256 of the image file Apollo's `image-path` points to (absolute, or relative to Apollo's `assets` folder). Apollo's `box.png` placeholder counts as no cover. Fetch it from `/v1/library/covers/<cover>`; the same hash always means the same bytes.
+- `problem`: `null`, `apollo_not_found` (no Apollo config folder) or `apps_unreadable` (no `apps.json`). The list is then empty. While Playnite is rewriting the file, the last good list is kept.
+- At most 5,000 games, names at most 200 characters, entries without a name skipped.
+
+### Events
+
+`GET /v1/events` keeps the connection open and sends [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html):
+
+```
+retry: 5000
+event: hello
+data: {…the same object as GET /v1/status…}
+
+event: stream
+data: {"active":true,"game":{"uuid":"C5E1…","name":"Hades"},"client":"Pocket Max","since":"2026-12-15T09:12:03+00:00"}
+
+event: library
+data: {"revision":"3f9c0a1b2c3d4e5f","games":214}
+
+: ping
+```
+
+- `stream` is sent on every Apollo start, pause, resume and stop; its data is `status.stream`.
+- `library` is sent when the revision changes; fetch `/v1/library` then.
+- A `: ping` comment comes every 20 seconds. If nothing arrives for about 45 seconds, reconnect. After a reconnect, `hello` brings everything up to date, so no event is lost for good.
 
 Every route refuses callers outside loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 (Tailscale), fc00::/7 and fe80::/10, the same rules as the handheld's `PrivateEndpoints`. Plain HTTP is used, like UpSnap; Tailscale encrypts away from home.
 
