@@ -190,7 +190,8 @@ internal sealed class AppController : IDisposable
                 Apollo,
                 new WindowsPower(),
                 new WindowsUserActivity(),
-                TimeProvider.System);
+                TimeProvider.System,
+                Apollo);
             var host = PcApi.Build(Settings, Pairing, platform, IPAddress.IPv6Any,
                 logging: l => l.AddProvider(new FileLoggerProvider(Log)));
             host.StartAsync().GetAwaiter().GetResult();

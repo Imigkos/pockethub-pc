@@ -18,11 +18,14 @@ public sealed record PcPlatform(
     IApolloService Apollo,
     IPowerControl Power,
     IUserActivity Activity,
-    TimeProvider Time);
+    TimeProvider Time,
+    IApolloFiles? Files = null);
 
 public static class PcApi
 {
     public const string HookHeader = "X-PocketHub-Hook";
+    /// <summary>A comment line on /v1/events this often keeps NAT and Wi-Fi power saving from dropping the connection.</summary>
+    public static readonly TimeSpan EventPingInterval = TimeSpan.FromSeconds(20);
     public static readonly string Version =
         typeof(PcApi).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
 
@@ -70,10 +73,18 @@ public static class PcApi
         builder.Services.AddSingleton<StreamTracker>();
         builder.Services.AddSingleton<ApolloWatchdog>();
         builder.Services.AddSingleton<PcSupervisor>();
-        // Tests drive the checks by hand through PcSupervisor.TickAsync instead of the timer.
-        if (runChecks) builder.Services.AddHostedService(sp => sp.GetRequiredService<PcSupervisor>());
+        builder.Services.AddSingleton(sp => new AppLibrary(platform.Files, platform.Time, sp.GetRequiredService<ILogger<AppLibrary>>()));
+        builder.Services.AddSingleton<EventHub>();
+        // Tests drive the checks by hand through PcSupervisor.TickAsync and AppLibrary.RefreshAsync instead of the timers.
+        if (runChecks)
+        {
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<PcSupervisor>());
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<AppLibrary>());
+        }
 
         var app = builder.Build();
+        // Created now so it hears every stream and library change from the start.
+        app.Services.GetRequiredService<EventHub>();
 
         // Private networks only, on every port. Each port serves only its own routes.
         app.Use(async (context, next) =>
@@ -128,8 +139,90 @@ public static class PcApi
             return Results.NoContent();
         });
 
-        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time) =>
-            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow())));
+        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library) =>
+            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current)));
+
+        // The PC game library: Apollo's app list, which Playnite's Apollo sync fills. ETag is the revision.
+        app.MapGet("/v1/library", async (HttpContext context, Pairing pairing, AppLibrary library) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            var snapshot = await library.RefreshAsync(context.RequestAborted);
+            var etag = $"\"{snapshot.Revision}\"";
+            context.Response.Headers.ETag = etag;
+            context.Response.Headers.CacheControl = "no-cache";
+            if (context.Request.Headers.IfNoneMatch.Any(v => v is not null && v.Split(',').Any(t => t.Trim() == etag)))
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            return Results.Json(new LibraryResponse(1, snapshot.Revision, "apollo", snapshot.Problem, snapshot.Games));
+        });
+
+        app.MapGet("/v1/library/covers/{sha256}", async (string sha256, HttpContext context, Pairing pairing, AppLibrary library) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            if (sha256.Length != 64 || !sha256.All(Uri.IsHexDigit)) return Results.NotFound();
+            var cover = await library.ReadCoverAsync(sha256, context.RequestAborted);
+            if (cover is null) return Results.NotFound();
+            context.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            return Results.Bytes(cover.Bytes, cover.ContentType);
+        });
+
+        // Server-sent events: "hello" with the full status first, then "stream" and "library" as they happen.
+        app.MapGet("/v1/events", async (HttpContext context, Pairing pairing, EventHub hub, PcSupervisor supervisor,
+            IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, IHostApplicationLifetime lifetime) =>
+        {
+            if (Authorized(context, pairing) is { } denied)
+            {
+                await denied.ExecuteAsync(context);
+                return;
+            }
+            using var listener = hub.Subscribe();
+            if (listener is null)
+            {
+                await Error(StatusCodes.Status503ServiceUnavailable, "too_many_listeners", "Too many handhelds are listening.").ExecuteAsync(context);
+                return;
+            }
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+            var json = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<JsonOptions>>().Value.SerializerOptions;
+            context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+            context.Response.ContentType = "text/event-stream; charset=utf-8";
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
+
+            async Task Send(string text)
+            {
+                await context.Response.WriteAsync(text, stop.Token);
+                await context.Response.Body.FlushAsync(stop.Token);
+            }
+            string Frame(PcEvent ev) => $"event: {ev.Name}\ndata: {System.Text.Json.JsonSerializer.Serialize(ev.Data, ev.Data.GetType(), json)}\n\n";
+
+            try
+            {
+                var hello = StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current);
+                await Send($"retry: 5000\n{Frame(new PcEvent("hello", hello))}");
+                while (!stop.IsCancellationRequested)
+                {
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                    wait.CancelAfter(EventPingInterval);
+                    try
+                    {
+                        while (await listener.Reader.WaitToReadAsync(wait.Token))
+                            while (listener.Reader.TryRead(out var ev)) await Send(Frame(ev));
+                        return;
+                    }
+                    catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+                    {
+                        await Send(": ping\n\n");
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The handheld went away or the app is closing.
+            }
+            catch (IOException)
+            {
+                // Connection dropped mid-write.
+            }
+        });
 
         app.MapPost("/v1/sleep", (HttpContext context, Pairing pairing, PcSupervisor supervisor) =>
         {
@@ -218,6 +311,7 @@ public static class PcApi
     }
 }
 
+public sealed record LibraryResponse(int Schema, string Revision, string Source, LibraryProblem? Problem, IReadOnlyList<LibraryGame> Games);
 public sealed record PairRequest(string? Code, string? DeviceName);
 public sealed record PairResponse(string Token, string DeviceId, string PcName);
 public sealed record ApolloHookEvent(string? Event, string? AppUuid, string? AppName, string? Client);
