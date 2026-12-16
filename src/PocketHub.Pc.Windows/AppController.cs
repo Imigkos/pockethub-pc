@@ -29,6 +29,7 @@ internal sealed class AppController : IDisposable
         Apollo = new WindowsApolloService(() => Settings.Current.Apollo.ServiceName);
 
         Pairing.Paired += device => OnUi(() => Notify?.Invoke("Handheld paired", $"{device.Name} can now see and sleep this PC.", false));
+        Pairing.Unpaired += device => OnUi(() => Notify?.Invoke("Handheld removed", $"{device.Name} forgot this PC.", false));
         Settings.Changed += _ => OnUi(RestartHostIfNeeded);
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
 

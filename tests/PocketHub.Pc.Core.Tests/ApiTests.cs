@@ -116,6 +116,21 @@ public sealed class ApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Handheld_can_unpair_itself()
+    {
+        var token = await PairAsync();
+        var other = await PairAsync();
+        Assert.Equal(2, _settings.Current.Devices.Count);
+
+        var response = await _http.SendAsync(Authed(HttpMethod.Delete, "/v1/pair", token));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Single(_settings.Current.Devices);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Authed(HttpMethod.Get, "/v1/status", token))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(Authed(HttpMethod.Get, "/v1/status", other))).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Authed(HttpMethod.Delete, "/v1/pair", token))).StatusCode);
+    }
+
+    [Fact]
     public async Task Status_reports_apollo_and_the_streamed_game()
     {
         var token = await PairAsync();
