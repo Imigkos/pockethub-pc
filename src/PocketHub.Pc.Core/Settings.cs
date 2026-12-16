@@ -135,6 +135,33 @@ public sealed class SettingsStore
         return next;
     }
 
+    /// <summary>The current settings as indented JSON, for a backup file.</summary>
+    public string Export() => JsonSerializer.Serialize(Current, Json);
+
+    /// <summary>Reads a backup made by <see cref="Export"/>. Throws <see cref="InvalidDataException"/> with a readable reason.</summary>
+    public static PcSettings ParseBackup(string json)
+    {
+        PcSettings? settings;
+        try
+        {
+            settings = JsonSerializer.Deserialize<PcSettings>(json, Json);
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("That file isn't a PocketHub PC settings backup.");
+        }
+        if (settings is null || !json.Contains("\"schema\"", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("That file isn't a PocketHub PC settings backup.");
+        if (settings.Schema > PcSettings.CurrentSchema)
+            throw new InvalidDataException("That backup comes from a newer PocketHub PC. Update this one first.");
+        if (settings.Port is < 1 or > 65535 || settings.SolCompat.Port is < 1 or > 65535)
+            throw new InvalidDataException("That backup has an impossible port number.");
+        return settings with { Devices = settings.Devices ?? [] };
+    }
+
+    /// <summary>Replaces every setting with a backup's, filling in any secret the backup lacks.</summary>
+    public PcSettings Restore(PcSettings backup) => Update(_ => backup.WithGeneratedSecrets());
+
     /// <summary>Reads settings without writing anything, for the short-lived hook command.</summary>
     public static PcSettings Peek(string path)
     {

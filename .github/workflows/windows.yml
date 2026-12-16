@@ -64,6 +64,27 @@ jobs:
           Stop-Process -Id $app.Id -Force
           Get-Content "$env:LOCALAPPDATA/PocketHub/PC/pockethub-pc.log" -ErrorAction SilentlyContinue
 
+      - name: Screenshot the window with updates set up
+        shell: pwsh
+        run: |
+          # The Updates card should fold its fields away once a bridge address is saved.
+          $file = "$env:LOCALAPPDATA/PocketHub/PC/settings.json"
+          $settings = Get-Content $file -Raw | ConvertFrom-Json
+          $settings.update.bridgeUrl = 'http://100.96.25.125:8092'
+          $settings.update.readToken = 'ci-token'
+          $settings | ConvertTo-Json -Depth 10 | Set-Content $file
+          $app = Start-Process -FilePath artifacts/PocketHubPc/PocketHubPc.exe -PassThru
+          Start-Sleep -Seconds 8
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bitmap.Save("screenshots/window-configured.png")
+          "SCREENSHOT2-BASE64:" + [Convert]::ToBase64String([IO.File]::ReadAllBytes("screenshots/window-configured.png"))
+          if ($app.HasExited) { throw "PocketHub PC exited on start (code $($app.ExitCode))" }
+          Stop-Process -Id $app.Id -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots

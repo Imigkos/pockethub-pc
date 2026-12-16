@@ -312,3 +312,31 @@ public class ApolloWatchdogTests
         Assert.Equal(WatchdogHealth.Disabled, watchdog.Status.Health);
     }
 }
+
+public class SettingsBackupTests
+{
+    [Fact]
+    public void Export_then_restore_round_trips()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var store = new PocketHub.Pc.SettingsStore(Path.Combine(dir.FullName, "a.json"));
+        store.Update(s => s with { Port = 47999, Update = new PocketHub.Pc.UpdateSettings { BridgeUrl = "http://10.0.0.2:8092", ReadToken = "t" } });
+        var json = store.Export();
+
+        var other = new PocketHub.Pc.SettingsStore(Path.Combine(dir.FullName, "b.json"));
+        other.Restore(PocketHub.Pc.SettingsStore.ParseBackup(json));
+
+        Assert.Equal(47999, other.Current.Port);
+        Assert.Equal("http://10.0.0.2:8092", other.Current.Update.BridgeUrl);
+        Assert.Equal(store.Current.HookSecret, other.Current.HookSecret);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("{}")]
+    [InlineData("[1,2]")]
+    [InlineData("{\"schema\":99}")]
+    [InlineData("{\"schema\":1,\"port\":0}")]
+    public void Rejects_files_that_are_not_backups(string json) =>
+        Assert.Throws<InvalidDataException>(() => PocketHub.Pc.SettingsStore.ParseBackup(json));
+}

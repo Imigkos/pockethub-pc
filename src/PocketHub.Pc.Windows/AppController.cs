@@ -66,6 +66,7 @@ internal sealed class AppController : IDisposable
             }
         }
         Settings.Update(s => s with { Update = new UpdateSettings { BridgeUrl = bridgeUrl, ReadToken = readToken } });
+        Log.Info($"Update: saved bridge {bridgeUrl}");
         await CheckForUpdateAsync(quiet: false);
         return null;
     }
@@ -85,6 +86,7 @@ internal sealed class AppController : IDisposable
         {
             var info = await new UpdateClient(_http).CheckAsync(settings);
             AvailableUpdate = info.IsNewerThan(PcApi.Version) ? info : null;
+            Log.Info($"Update check: latest {info.Version} ({info.Size} bytes), running {PcApi.Version}");
             SetUpdateStatus(AvailableUpdate is null
                 ? $"Up to date ({PcApi.Version}). Checked {DateTime.Now:t}."
                 : $"Version {info.Version} is ready to install.");
@@ -110,34 +112,53 @@ internal sealed class AppController : IDisposable
         }
     }
 
-    /// <summary>Downloads and installs the available update. True when the new copy is starting and this one should quit.</summary>
+    /// <summary>
+    /// Downloads and installs the available update. True when the new copy is starting and this one should quit.
+    /// The download, the server stop and the file swap run off the UI thread, so the window keeps answering.
+    /// </summary>
     public async Task<bool> InstallUpdateAsync()
     {
         if (AvailableUpdate is not { } info || UpdateBusy) return false;
         UpdateBusy = true;
+        var stopped = false;
         try
         {
-            var progress = new Progress<double>(p => SetUpdateStatus($"Downloading {info.Version}… {p:P0}"));
-            await new UpdateClient(_http).DownloadAsync(Settings.Current.Update, info, SelfUpdate.DownloadPath, progress);
-            SetUpdateStatus("Installing…");
-            StopHost();
-            if (!SelfUpdate.Install(SelfUpdate.DownloadPath, Log.Info))
+            Log.Info($"Update: downloading {info.Version} ({info.Size} bytes) from {Settings.Current.Update.BridgeUrl}");
+            SetUpdateStatus($"Downloading {info.Version}…");
+            var lastPercent = -1;
+            var progress = new Progress<double>(p =>
             {
-                StartHost();
+                var percent = Math.Clamp((int)Math.Round(p * 100), 0, 100);
+                if (percent == lastPercent) return;
+                lastPercent = percent;
+                SetUpdateStatus($"Downloading {info.Version}… {percent}%");
+            });
+            var update = Settings.Current.Update;
+            await Task.Run(() => new UpdateClient(_http).DownloadAsync(update, info, SelfUpdate.DownloadPath, progress));
+            Log.Info("Update: download complete and its SHA-256 matches");
+
+            SetUpdateStatus("Installing…");
+            stopped = true;
+            await Task.Run(StopHost);
+            Log.Info("Update: server stopped, swapping the program");
+            if (!await Task.Run(() => SelfUpdate.Install(SelfUpdate.DownloadPath, Log.Info)))
+            {
                 SetUpdateStatus("Couldn't replace the program (see the log). Is the folder writable?");
                 return false;
             }
             if (!SelfUpdate.StartNewCopy())
             {
+                Log.Info("Update: couldn't start the new copy");
                 SetUpdateStatus($"Installed {info.Version}. Start PocketHub PC again to use it.");
-                StartHost();
                 return false;
             }
-            Log.Info($"Updated to {info.Version}; handing over");
+            stopped = false;
+            Log.Info($"Updated to {info.Version}; handing over to the new copy");
             return true;
         }
         catch (UpdateException e)
         {
+            Log.Info($"Update: {e.Message}");
             SetUpdateStatus(e.Message);
             return false;
         }
@@ -149,6 +170,8 @@ internal sealed class AppController : IDisposable
         }
         finally
         {
+            // Whatever failed after the server stopped, bring it back so the handheld can still reach the PC.
+            if (stopped && _host is null) StartHost();
             UpdateBusy = false;
             UpdateChanged?.Invoke();
         }

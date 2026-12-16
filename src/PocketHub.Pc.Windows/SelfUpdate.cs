@@ -17,6 +17,7 @@ internal static class SelfUpdate
     {
         try
         {
+            // Leftovers from the last update, or from one that was interrupted (a half download is never kept).
             var old = OldPath(WindowsSetup.ExePath);
             if (File.Exists(old)) File.Delete(old);
             if (File.Exists(DownloadPath)) File.Delete(DownloadPath);

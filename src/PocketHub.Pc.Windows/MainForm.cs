@@ -332,10 +332,71 @@ internal sealed class MainForm : Form
         apollo.LinkClicked += (_, _) => OpenUrl("https://localhost:47990");
         var port = Theme.Text($"Handhelds reach this PC on port {_app.Settings.Current.Port}", Theme.Small, Theme.Muted);
         port.Margin = new Padding(0, 3, 0, 3);
-        var footer = Row(log, apollo, port);
+        var export = Theme.Link("Export settings", Theme.Background);
+        export.LinkColor = export.VisitedLinkColor = Theme.Muted;
+        export.LinkClicked += (_, _) => OnExportSettings();
+        var import = Theme.Link("Import settings", Theme.Background);
+        import.LinkColor = import.VisitedLinkColor = Theme.Muted;
+        import.LinkClicked += (_, _) => OnImportSettings();
+        var footer = Row(log, apollo, export, import, port);
         footer.BackColor = Theme.Background;
         footer.Margin = new Padding(0, 0, 0, 8);
         return footer;
+    }
+
+    /// <summary>Saves every setting, paired handhelds included, to a JSON file the user picks.</summary>
+    private void OnExportSettings()
+    {
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Export PocketHub PC settings",
+            Filter = "PocketHub PC settings (*.json)|*.json",
+            FileName = $"pockethub-pc-settings-{DateTime.Now:yyyy-MM-dd}.json",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            File.WriteAllText(dialog.FileName, _app.Settings.Export());
+            _app.Log.Info($"Exported settings to {dialog.FileName}");
+            MessageBox.Show(this,
+                "Settings exported.\n\nThe file holds the hserver read token and the pairing of your handhelds, so keep it private. " +
+                "Apollo's web password only works on this PC and Windows account.",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            ShowError($"Couldn't save the file: {e.Message}");
+        }
+    }
+
+    /// <summary>Replaces every setting with a backup's, after asking.</summary>
+    private void OnImportSettings()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Import PocketHub PC settings",
+            Filter = "PocketHub PC settings (*.json)|*.json|All files (*.*)|*.*",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        PcSettings backup;
+        try
+        {
+            backup = SettingsStore.ParseBackup(File.ReadAllText(dialog.FileName));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            ShowError(e.Message);
+            return;
+        }
+        var handhelds = backup.Devices.Count == 1 ? "1 paired handheld" : $"{backup.Devices.Count} paired handhelds";
+        if (MessageBox.Show(this, $"Replace all settings with this backup ({handhelds})? The current settings are overwritten.",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        _app.Settings.Restore(backup);
+        _app.Log.Info($"Imported settings from {dialog.FileName}");
+        _editingUpdates = false;
+        RefreshAll();
     }
 
     private static void OpenUrl(string url)
