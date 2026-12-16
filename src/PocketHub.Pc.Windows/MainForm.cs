@@ -36,7 +36,6 @@ internal sealed class MainForm : Form
     private readonly StatusChip _chip = new();
     private readonly Panel _header = new() { Height = 64, BackColor = Theme.Background, Margin = new Padding(0, 0, 0, 14) };
     private Card? _handheldsCard;
-    private Card? _updatesCard;
     private bool _editingUpdates;
 
     private FlowLayoutPanel[] _columns = [];
@@ -65,7 +64,7 @@ internal sealed class MainForm : Form
         left.Margin = new Padding(0, 0, 12, 0);
         left.Controls.Add(new Card("Now", StatusContent()));
         left.Controls.Add(_handheldsCard = new Card("Handhelds", HandheldContent()));
-        left.Controls.Add(_updatesCard = new Card("Updates", UpdateContent()) { Badge = $"V{PcApi.Version}" });
+        left.Controls.Add(new Card("Updates", UpdateContent()));
         var right = Column();
         right.BackColor = Theme.Background;
         right.Controls.Add(new Card("Power", PowerContent()));
