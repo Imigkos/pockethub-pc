@@ -204,6 +204,11 @@ internal sealed class AppController : IDisposable
                     ? "Apollo was stopped, so PocketHub started it again."
                     : "Apollo stopped answering, so PocketHub restarted it.", false));
             supervisor.Sleeping += reason => Log.Info($"Sleeping, asked by {reason}");
+            supervisor.IdleSleepCancelled += by =>
+            {
+                if (by == IdleSleepCanceller.Handheld)
+                    OnUi(() => Notify?.Invoke("Staying awake", "Your handheld stopped the sleep. The PC stays on until after the next stream.", false));
+            };
             Supervisor = supervisor;
         }
         catch (Exception e)

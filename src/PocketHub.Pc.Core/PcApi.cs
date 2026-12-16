@@ -138,6 +138,13 @@ public static class PcApi
             return Results.Json(new { accepted = true, delayMs = (int)PcSupervisor.SleepDelay.TotalMilliseconds }, statusCode: StatusCodes.Status202Accepted);
         });
 
+        // Home's "Stop" next to "PC sleeps at hh:mm": calls off the idle sleep that follows the last stream.
+        app.MapPost("/v1/sleep/cancel", (HttpContext context, Pairing pairing, PcSupervisor supervisor) =>
+        {
+            if (Authorized(context, pairing) is { } denied) return denied;
+            return Results.Json(new { cancelled = supervisor.CancelIdleSleep(IdleSleepCanceller.Handheld) });
+        });
+
         // UpSnap's Sleep-On-LAN call. Same contract as sol.exe: 200 with {"message": ...}.
         app.MapGet("/sleep", (HttpContext context, SettingsStore settings, PcSupervisor supervisor) =>
         {

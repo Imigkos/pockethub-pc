@@ -6,6 +6,9 @@ namespace PocketHub.Pc;
 /// <summary>Why the PC went to sleep, for the tray notification and the log.</summary>
 public enum SleepReason { Handheld, UpSnap, Idle, Tray }
 
+/// <summary>Where idle sleep was called off: the PC app's own window or tray, or a paired handheld.</summary>
+public enum IdleSleepCanceller { Pc, Handheld }
+
 /// <summary>
 /// Owns the app's live state and the once-every-few-seconds checks: Apollo health and idle sleep.
 /// Also carries out sleep requests, after a short delay so the HTTP answer reaches the caller first.
@@ -24,6 +27,7 @@ public sealed class PcSupervisor : BackgroundService
     private readonly ILogger<PcSupervisor> _log;
     private readonly object _gate = new();
     private ITimer? _pendingSleep;
+    private SleepReason? _pendingReason;
     private DateTimeOffset? _warnedFor;
 
     public PcSupervisor(
@@ -76,16 +80,38 @@ public sealed class PcSupervisor : BackgroundService
         {
             if (_pendingSleep is not null) return;
             _log.LogInformation("Sleep requested by {Reason}", reason);
+            _pendingReason = reason;
             _pendingSleep = _time.CreateTimer(_ => SleepNow(reason), null, SleepDelay, Timeout.InfiniteTimeSpan);
         }
     }
 
-    /// <summary>Cancels the idle sleep that follows the last stream. The next stream arms it again.</summary>
-    public void CancelIdleSleep()
+    /// <summary>Raised when idle sleep was called off, with who called it off.</summary>
+    public event Action<IdleSleepCanceller>? IdleSleepCancelled;
+
+    /// <summary>
+    /// Cancels the idle sleep that follows the last stream, including one in its last two seconds. The next stream
+    /// arms it again. Returns false when no idle sleep was coming. Sleep asked for by a person is never cancelled here.
+    /// </summary>
+    public bool CancelIdleSleep(IdleSleepCanceller by = IdleSleepCanceller.Pc)
     {
+        var armed = IdleSleep.SleepAt is not null || Stream.Snapshot.LastEndedAt is not null;
+        lock (_gate)
+        {
+            if (_pendingReason == SleepReason.Idle)
+            {
+                _pendingSleep?.Dispose();
+                _pendingSleep = null;
+                _pendingReason = null;
+                armed = true;
+            }
+        }
         Stream.ClearLastEnded();
         IdleSleep = new IdleSleepState(IdleSleepDecision.None, null);
         _warnedFor = null;
+        if (!armed) return false;
+        _log.LogInformation("Idle sleep cancelled from the {By}", by);
+        IdleSleepCancelled?.Invoke(by);
+        return true;
     }
 
     /// <summary>Call when Windows reports it resumed from sleep.</summary>
@@ -95,6 +121,7 @@ public sealed class PcSupervisor : BackgroundService
         {
             _pendingSleep?.Dispose();
             _pendingSleep = null;
+            _pendingReason = null;
         }
         Stream.ClearLastEnded();
         Watchdog.NoteResume();
@@ -104,8 +131,11 @@ public sealed class PcSupervisor : BackgroundService
     {
         lock (_gate)
         {
-            _pendingSleep?.Dispose();
+            // Cancelled in the last moment: the timer callback may already be running.
+            if (_pendingSleep is null) return;
+            _pendingSleep.Dispose();
             _pendingSleep = null;
+            _pendingReason = null;
         }
         // A stream that ended before this sleep must not trigger idle sleep again after wake.
         Stream.ClearLastEnded();
