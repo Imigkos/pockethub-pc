@@ -59,8 +59,10 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 | --- | --- | --- |
 | `GET /v1/health` | none | `{"service":"pockethub-pc","version":"0.1.x","ready":true}` |
 | `POST /v1/pair` `{"code":"123456","deviceName":"Pocket Max"}` | pairing code | `200 {"token","deviceId","pcName"}`; `409 pairing_closed`; `401 wrong_code` (5 wrong codes close the window) |
+| `DELETE /v1/pair` | `Bearer <token>` | `204`: removes this handheld (the one the token belongs to) from the PC; `401` if it is not paired |
 | `GET /v1/status` | `Bearer <token>` | See below |
 | `POST /v1/sleep` | `Bearer <token>` | `202 {"accepted":true,"delayMs":2000}`, then the PC sleeps |
+| `POST /v1/sleep/cancel` | `Bearer <token>` | `200 {"cancelled":true}` when an idle sleep (`autoSleep.sleepAt`) was coming and is now off until after the next stream; `false` when none was. Never cancels a sleep someone asked for. |
 
 `GET /v1/status`, schema 1 (fields are only ever added):
 
