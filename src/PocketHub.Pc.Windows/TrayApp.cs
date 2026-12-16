@@ -1,5 +1,3 @@
-using System.Drawing.Drawing2D;
-
 namespace PocketHub.Pc.Windows;
 
 /// <summary>Runs the app: the window, the tray icon and the engine behind them.</summary>
@@ -13,12 +11,13 @@ internal sealed class TrayApp : ApplicationContext
 
     public TrayApp(FileLog log, bool startMinimized)
     {
-        _iconImage = DrawIcon();
+        _iconImage = Theme.AppIcon();
         _app = new AppController(log, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
         _form = new MainForm(_app, _iconImage);
 
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Open PocketHub PC", null, (_, _) => _form.ShowFromTray());
+        var menu = new ContextMenuStrip { Renderer = new MidnightMenuRenderer(), Font = Theme.Body, ShowImageMargin = false };
+        var open = menu.Items.Add("Open PocketHub PC", null, (_, _) => _form.ShowFromTray());
+        open.Font = Theme.Strong;
         menu.Items.Add("Sleep now", null, (_, _) => _app.SleepNow());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => Quit());
@@ -73,28 +72,5 @@ internal sealed class TrayApp : ApplicationContext
     {
         _lastBalloonIsIdleWarning = idleWarning;
         _icon.ShowBalloonTip(10_000, title, text, ToolTipIcon.None);
-    }
-
-    private static Icon DrawIcon()
-    {
-        using var bitmap = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bitmap))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.Transparent);
-            using var path = new GraphicsPath();
-            const int r = 8;
-            path.AddArc(1, 1, r * 2, r * 2, 180, 90);
-            path.AddArc(31 - r * 2, 1, r * 2, r * 2, 270, 90);
-            path.AddArc(31 - r * 2, 31 - r * 2, r * 2, r * 2, 0, 90);
-            path.AddArc(1, 31 - r * 2, r * 2, r * 2, 90, 90);
-            path.CloseFigure();
-            using var fill = new SolidBrush(Color.FromArgb(0x2B, 0x6C, 0xF0));
-            g.FillPath(fill, path);
-            using var font = new Font("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
-            var size = g.MeasureString("P", font);
-            g.DrawString("P", font, Brushes.White, (32 - size.Width) / 2, (32 - size.Height) / 2);
-        }
-        return Icon.FromHandle(bitmap.GetHicon());
     }
 }
