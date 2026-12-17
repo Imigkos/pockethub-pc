@@ -52,10 +52,37 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Write("error", "app", e.ExceptionObject.ToString() ?? "");
 
         var minimized = args.Contains(WindowsSetup.MinimizedArgument) && !WindowsSetup.TakeShowWindowMarker();
-        using var app = new TrayApp(log, minimized);
+        var app = new TrayApp(log, minimized);
         Application.Run(app);
+        log.Info("Quitting");
+        ShutDown(app, log);
         single.ReleaseMutex();
+        single.Dispose();
+        // Nothing may keep the process alive once the window and tray icon are gone.
+        Environment.Exit(0);
         return 0;
+    }
+
+    /// <summary>Cleans up, but never for long: past the deadline the process ends anyway.</summary>
+    private static void ShutDown(IDisposable app, FileLog log)
+    {
+        var done = new ManualResetEventSlim(); // Not disposed: the deadline thread may still be waiting on it.
+        var deadline = new Thread(() =>
+        {
+            if (done.Wait(TimeSpan.FromSeconds(8))) return;
+            log.Write("warn", "app", "Shutting down took too long; ending the process");
+            Environment.Exit(0);
+        }) { IsBackground = true, Name = "Shutdown deadline" };
+        deadline.Start();
+        try
+        {
+            app.Dispose();
+        }
+        catch (Exception e)
+        {
+            log.Write("warn", "app", "Shutdown: " + e.Message);
+        }
+        done.Set();
     }
 
     /// <summary>

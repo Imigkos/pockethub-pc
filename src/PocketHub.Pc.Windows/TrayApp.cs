@@ -7,13 +7,15 @@ internal sealed class TrayApp : ApplicationContext
     private readonly MainForm _form;
     private readonly NotifyIcon _icon;
     private readonly Icon _iconImage;
+    private readonly Icon _windowIcon;
     private bool _lastBalloonIsIdleWarning;
 
     public TrayApp(FileLog log, bool startMinimized)
     {
-        _iconImage = Theme.AppIcon();
+        _iconImage = Theme.AppIcon(SystemInformation.SmallIconSize.Width);
+        _windowIcon = Theme.AppIcon(256); // The window picks its title bar and taskbar sizes from this one.
         _app = new AppController(log, SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext());
-        _form = new MainForm(_app, _iconImage);
+        _form = new MainForm(_app, _windowIcon);
 
         var menu = new ContextMenuStrip { Renderer = new MidnightMenuRenderer(), Font = Theme.Body, ShowImageMargin = false };
         var open = menu.Items.Add("Open PocketHub PC", null, (_, _) => _form.ShowFromTray());
@@ -55,8 +57,8 @@ internal sealed class TrayApp : ApplicationContext
             _form.PrepareToQuit();
             _form.Dispose();
             _app.Dispose();
-            Native.DestroyIcon(_iconImage.Handle);
             _iconImage.Dispose();
+            _windowIcon.Dispose();
         }
         base.Dispose(disposing);
     }
