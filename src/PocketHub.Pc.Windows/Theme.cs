@@ -398,7 +398,12 @@ internal sealed class StatusStage : Panel
         Invalidate();
     }
 
-    private void PlaceActions() => Actions.Location = new Point(Width - Inset - Actions.Width, Inset);
+    private void PlaceActions()
+    {
+        // Size changes arrive from the base constructor too, before Actions exists.
+        if (Actions is null) return;
+        Actions.Location = new Point(Width - Inset - Actions.Width, Inset);
+    }
 
     protected override void Dispose(bool disposing)
     {
