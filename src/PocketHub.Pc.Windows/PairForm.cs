@@ -40,14 +40,14 @@ internal sealed class PairForm : Form
             Dock = DockStyle.Fill,
             BackColor = Theme.Background,
         };
-        layout.Controls.Add(Theme.Text("PAIR A HANDHELD", Theme.Caps, Theme.Secondary));
+        layout.Controls.Add(Theme.Text("Pair a handheld", Theme.Heading));
         layout.Controls.Add(Theme.Text("On the handheld, enter this code when PocketHub asks for it:"));
         layout.Controls.Add(new CodeTile(code));
         layout.Controls.Add(_bar);
         _expires = Theme.Text(font: Theme.Small, color: Theme.Muted);
         _expires.Margin = new Padding(0, 4, 0, 16);
         layout.Controls.Add(_expires);
-        layout.Controls.Add(Theme.Text("ADDRESSES FOR THE HANDHELD", Theme.Caps, Theme.Secondary));
+        layout.Controls.Add(Theme.Text("Where the handheld finds this PC", Theme.Heading));
         var mono = new Font("Consolas", 10.5f);
         foreach (var (kind, address) in Addresses(port))
         {
@@ -122,7 +122,7 @@ internal sealed class PairForm : Form
 /// <summary>The pairing code in large accent digits on a raised tile, like the handheld's code entry.</summary>
 internal sealed class CodeTile : Control
 {
-    private static readonly Font CodeFont = new("Segoe UI Semibold", 34f);
+    private static readonly Font CodeFont = Theme.Numeral;
 
     public CodeTile(string code)
     {

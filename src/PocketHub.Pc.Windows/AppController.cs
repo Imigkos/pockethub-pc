@@ -189,6 +189,8 @@ internal sealed class AppController : IDisposable
     public WindowsApolloService Apollo { get; }
     public ApolloWebClient ApolloWeb { get; }
     public PcSupervisor? Supervisor { get; private set; }
+    /// <summary>The game library the handhelds browse, for the window's box art. Null while the host isn't running.</summary>
+    public AppLibrary? Library { get; private set; }
     public string? HostError { get; private set; }
 
     /// <summary>Title, text, and whether clicking it should keep the PC awake.</summary>
@@ -265,12 +267,14 @@ internal sealed class AppController : IDisposable
                     OnUi(() => Notify?.Invoke("Staying awake", "Your handheld stopped the sleep. The PC stays on until after the next stream.", false));
             };
             Supervisor = supervisor;
+            Library = host.Services.GetRequiredService<AppLibrary>();
         }
         catch (Exception e)
         {
             Log.Write("error", "host", e.ToString());
             _host = null;
             Supervisor = null;
+            Library = null;
             var ports = settings.SolCompat.Enabled ? $"{settings.Port} or {settings.SolCompat.Port}" : settings.Port.ToString();
             HostError = $"Can't listen on port {ports}. If SOL (sol.exe) still runs, close it, then restart PocketHub PC.";
             Notify?.Invoke("PocketHub PC can't listen", HostError, false);
@@ -282,6 +286,7 @@ internal sealed class AppController : IDisposable
         var host = _host;
         _host = null;
         Supervisor = null;
+        Library = null;
         if (host is null) return;
         var watch = Stopwatch.StartNew();
         try

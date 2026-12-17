@@ -26,6 +26,10 @@
 
   <ItemGroup>
     <EmbeddedResource Include="app.ico" LogicalName="PocketHub.app.ico" />
+    <EmbeddedResource Include="tray.ico" LogicalName="PocketHub.tray.ico" />
+    <EmbeddedResource Include="tray-live.ico" LogicalName="PocketHub.tray-live.ico" />
+    <EmbeddedResource Include="tray-alert.ico" LogicalName="PocketHub.tray-alert.ico" />
+    <EmbeddedResource Include="Fonts\*.ttf" LogicalName="PocketHub.Fonts.%(Filename).ttf" />
   </ItemGroup>
 
   <ItemGroup>
