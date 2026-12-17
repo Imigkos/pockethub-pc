@@ -35,7 +35,7 @@ internal sealed class ApolloLoginForm : Form
             Dock = DockStyle.Fill,
             MaximumSize = new Size(420, 0),
         };
-        layout.Controls.Add(Theme.Text("APOLLO WEB LOGIN", Theme.Caps, Theme.Secondary));
+        layout.Controls.Add(Theme.Text("Apollo web login", Theme.Heading));
         var intro = Theme.Text("The user name and password of Apollo's web page (https://localhost:47990). " +
             "With them, the handheld can start a game before its stream opens, and close a game that froze.");
         intro.MaximumSize = new Size(400, 0);

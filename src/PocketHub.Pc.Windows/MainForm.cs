@@ -1,27 +1,33 @@
+using System.Runtime.InteropServices;
+
 namespace PocketHub.Pc.Windows;
 
-/// <summary>The app window, in PocketHub's Midnight look. Minimizing or closing it hides it to the tray.</summary>
+/// <summary>
+/// The app window, in PocketHub's Midnight look: a status stage across the top (what the PC is doing, with the game's
+/// box art), then the settings in four panels. Minimizing or closing it hides it to the tray.
+/// </summary>
 internal sealed class MainForm : Form
 {
-    private static readonly int[] IdleChoices = [10, 20, 30, 60];
+    private const int ColumnWidth = 486;
+    private const int Gutter = 14;
 
     private readonly AppController _app;
     private readonly System.Windows.Forms.Timer _refresh;
+    private readonly Icon _mark = Theme.AppIcon(64);
 
-    private readonly StatusDot _apolloDot = new();
-    private readonly Label _apollo = Theme.Text();
-    private readonly StatusDot _streamDot = new();
-    private readonly Label _stream = Theme.Text();
-    private readonly Label _autoSleep = Theme.Text(color: Theme.Muted);
+    private readonly StatusStage _stage;
+    private readonly PillButton _sleepNow = new("Sleep now");
     private readonly PillButton _keepAwake = new("Keep awake", primary: true) { Visible = false };
 
     private readonly FlowLayoutPanel _devices = Column();
-    private readonly List<PillButton> _idleButtons = [];
+    private readonly Segmented _idle = new(("Never", 0), ("10 min", 10), ("20 min", 20), ("30 min", 30), ("60 min", 60));
     private readonly Toggle _watchdog = new("Restart Apollo if it stops answering");
     private readonly Toggle _startup = new("Start with Windows, in the tray");
     private readonly Label _admin = Theme.Text(font: Theme.Small, color: Theme.Muted);
     private readonly PillButton _restartElevated = new("Restart as administrator") { Visible = false };
+    private readonly StatusDot _apolloHookDot = new();
     private readonly Label _apolloHook = Theme.Text();
+    private readonly StatusDot _apolloLoginDot = new();
     private readonly Label _apolloLogin = Theme.Text();
     private readonly PillButton _apolloLoginButton = new("Apollo web login");
     private readonly PillButton _connectApollo = new("Connect to Apollo", primary: true);
@@ -30,15 +36,30 @@ internal sealed class MainForm : Form
     private readonly PillButton _copyPassword = new("Copy password");
     private readonly TextBox _bridgeUrl = Theme.Input();
     private readonly TextBox _readToken = Theme.Input(secret: true);
-    private readonly Label _updateStatus = Theme.Text(font: Theme.Small, color: Theme.Muted);
+    private readonly Label _updateStatus = Theme.Text(color: Theme.Muted);
     private readonly PillButton _saveUpdate = new("Save and check");
     private readonly PillButton _installUpdate = new("Install update", primary: true) { Visible = false };
     private readonly FlowLayoutPanel _updateFields = Column();
     private readonly LinkLabel _editUpdates = Theme.Link("Change update settings");
-    private readonly StatusChip _chip = new();
-    private readonly Panel _header = new() { Height = 64, BackColor = Theme.Background, Margin = new Padding(0, 0, 0, 14) };
+    private readonly LinkLabel _cancelUpdates = Theme.Link("Cancel");
+    private readonly Panel _footer = new() { Height = 30, BackColor = Theme.Background, Margin = new Padding(0, 2, 0, 6) };
+    private readonly Label _version = Theme.Text("", Theme.Small, Theme.Faint);
+    private readonly FlowLayoutPanel _footerRight = new()
+    {
+        FlowDirection = FlowDirection.LeftToRight,
+        AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        WrapContents = false,
+        BackColor = Theme.Background,
+        Margin = new Padding(0),
+    };
     private Card? _handheldsCard;
+    private Card? _updatesCard;
+    private bool _showUpdatesCard = true;
     private bool _editingUpdates;
+
+    private string? _artCover;
+    private int _artRequest;
 
     private FlowLayoutPanel[] _columns = [];
     private bool _updating;
@@ -58,26 +79,35 @@ internal sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Padding = new Padding(20, 16, 20, 8);
+        Padding = new Padding(18, 14, 18, 4);
         AutoScaleMode = AutoScaleMode.Dpi;
+
+        _stage = new StatusStage(_mark);
+        _stage.Actions.Controls.Add(_sleepNow);
+        _stage.Actions.Controls.Add(_keepAwake);
+        _stage.Actions.Controls.Add(_installUpdate);
+        _sleepNow.Margin = _keepAwake.Margin = _installUpdate.Margin = new Padding(8, 0, 0, 0);
+        _sleepNow.Click += (_, _) => _app.SleepNow();
+        _keepAwake.Click += (_, _) => _app.KeepAwake();
 
         var left = Column();
         left.BackColor = Theme.Background;
-        left.Margin = new Padding(0, 0, 12, 0);
-        left.Controls.Add(new Card("Now", StatusContent()));
+        left.Margin = new Padding(0, 0, Gutter, 0);
         left.Controls.Add(_handheldsCard = new Card("Handhelds", HandheldContent()));
-        left.Controls.Add(new Card("Updates", UpdateContent()));
+        left.Controls.Add(new Card("Sleep", SleepContent()));
         var right = Column();
         right.BackColor = Theme.Background;
-        right.Controls.Add(new Card("Power", PowerContent()));
-        right.Controls.Add(new Card("Apollo and startup", SetupContent()));
+        right.Controls.Add(new Card("Apollo", ApolloContent()));
+        // Only while updates aren't set up or are being changed; otherwise the footer carries their one line.
+        right.Controls.Add(_updatesCard = new Card("Updates", UpdateContent()));
         _columns = [left, right];
         var columns = Row(left, right);
         columns.BackColor = Theme.Background;
+        columns.Margin = new Padding(0);
 
         var page = Column();
         page.BackColor = Theme.Background;
-        page.Controls.Add(Header());
+        page.Controls.Add(_stage);
         page.Controls.Add(columns);
         page.Controls.Add(Footer());
         Controls.Add(page);
@@ -113,18 +143,17 @@ internal sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Gives the cards in each column the width of the widest one, stretches the last card of the shorter column so
-    /// both columns end on one line, and spreads the header across the top.
+    /// Gives both columns one width, stretches the last card of the shorter column so both columns end on one line,
+    /// and spans the stage and the footer across them.
     /// </summary>
     private void EqualizeCards()
     {
-        var width = 0;
         var heights = new int[_columns.Length];
+        var width = 0;
+        var columnWidth = Math.Max(ColumnWidth, _columns.SelectMany(VisibleCards).Select(c => c.ContentWidth).DefaultIfEmpty(0).Max());
         for (var i = 0; i < _columns.Length; i++)
         {
-            var cards = _columns[i].Controls.OfType<Card>().ToList();
-            if (cards.Count == 0) continue;
-            var columnWidth = Math.Max(470, cards.Max(c => c.ContentWidth));
+            var cards = VisibleCards(_columns[i]);
             foreach (var card in cards) card.MinWidth = columnWidth;
             heights[i] = cards.Sum(c => c.NaturalHeight + c.Margin.Vertical);
             width += columnWidth + _columns[i].Margin.Horizontal;
@@ -132,14 +161,19 @@ internal sealed class MainForm : Form
         var tallest = heights.Length == 0 ? 0 : heights.Max();
         for (var i = 0; i < _columns.Length; i++)
         {
-            if (_columns[i].Controls.OfType<Card>().LastOrDefault() is { } last) last.ExtraHeight = tallest - heights[i];
+            var cards = VisibleCards(_columns[i]);
+            for (var j = 0; j < cards.Count; j++) cards[j].ExtraHeight = j == cards.Count - 1 ? tallest - heights[i] : 0;
         }
-        if (_header.Width != width)
+        if (_stage.Width != width) _stage.Width = width;
+        if (_footer.Width != width)
         {
-            _header.Width = width;
-            _chip.Left = width - _chip.Width;
+            _footer.Width = width;
+            _footerRight.Left = width - _footerRight.Width;
         }
     }
+
+    private List<Card> VisibleCards(FlowLayoutPanel column) =>
+        column.Controls.OfType<Card>().Where(c => c != _updatesCard || _showUpdatesCard).ToList();
 
     protected override void OnVisibleChanged(EventArgs e)
     {
@@ -166,6 +200,12 @@ internal sealed class MainForm : Form
         base.OnFormClosing(e);
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _mark.Dispose();
+        base.Dispose(disposing);
+    }
+
     private void HideToTray()
     {
         Hide();
@@ -174,73 +214,48 @@ internal sealed class MainForm : Form
         HiddenToTrayFirstTime?.Invoke();
     }
 
-    // ---------- Sections ----------
-
-    private Control Header()
-    {
-        var title = Theme.Text("PocketHub PC", Theme.Title);
-        title.Location = new Point(0, 0);
-        var subtitle = Theme.Text($"{Environment.MachineName}  ·  version {PcApi.Version}", Theme.Small, Theme.Muted);
-        subtitle.Location = new Point(2, 38);
-        _chip.Top = 10;
-        _chip.SizeChanged += (_, _) => _chip.Left = _header.Width - _chip.Width;
-        _header.Controls.Add(title);
-        _header.Controls.Add(subtitle);
-        _header.Controls.Add(_chip);
-        return _header;
-    }
-
-    private Control StatusContent()
-    {
-        var content = Column();
-        content.Controls.Add(Row(_apolloDot, _apollo));
-        content.Controls.Add(Row(_streamDot, _stream));
-        content.Controls.Add(Row(Spacer(20), _autoSleep, _keepAwake));
-        _keepAwake.Click += (_, _) => _app.KeepAwake();
-        return content;
-    }
+    // ---------- Panels ----------
 
     private Control HandheldContent()
     {
         var content = Column();
         content.Controls.Add(_devices);
-        var pair = new PillButton("Pair a handheld", primary: true);
+        var pair = new PillButton("Pair a handheld", primary: true) { Margin = new Padding(0, 10, 8, 0) };
         pair.Click += (_, _) => ShowPairing();
         content.Controls.Add(pair);
         return content;
     }
 
-    private Control PowerContent()
+    private Control SleepContent()
     {
         var content = Column();
-        content.Controls.Add(Theme.Text("Sleep the PC after a stream ends and nobody uses it for", color: Theme.Muted));
-        var choices = Row();
-        AddIdleChoice(choices, "Never", 0);
-        foreach (var minutes in IdleChoices) AddIdleChoice(choices, $"{minutes} min", minutes);
-        content.Controls.Add(choices);
-        content.Controls.Add(Spacer(height: 6));
+        content.Controls.Add(Theme.Text("After a stream ends, sleep the PC once nobody has used it for", color: Theme.Muted));
+        content.Controls.Add(_idle);
+        _idle.Chosen += minutes => _app.Settings.Update(s => s with
+        {
+            AutoSleep = minutes == 0
+                ? s.AutoSleep with { Enabled = false }
+                : new AutoSleepSettings { Enabled = true, IdleMinutes = minutes },
+        });
+        content.Controls.Add(Spacer(height: 4));
         content.Controls.Add(_sol);
-        content.Controls.Add(Row(Spacer(50), _solDetails));
-        content.Controls.Add(Row(Spacer(50), _copyPassword));
+        content.Controls.Add(Indented(_solDetails));
+        content.Controls.Add(Indented(_copyPassword));
         _sol.CheckedChanged += (_, _) => Change(() => ShowError(_app.SetSolCompat(_sol.Checked)));
         _copyPassword.Click += (_, _) => Clipboard.SetText(_app.Settings.Current.SolCompat.Password);
-        var sleep = new PillButton("Sleep now");
-        sleep.Click += (_, _) => _app.SleepNow();
-        content.Controls.Add(sleep);
         return content;
     }
 
-    private Control SetupContent()
+    private Control ApolloContent()
     {
         var content = Column();
-        content.Controls.Add(_apolloHook);
-        content.Controls.Add(_connectApollo);
-        content.Controls.Add(_apolloLogin);
-        content.Controls.Add(_apolloLoginButton);
+        content.Controls.Add(StatusRow(_apolloHookDot, _apolloHook, _connectApollo));
+        content.Controls.Add(StatusRow(_apolloLoginDot, _apolloLogin, _apolloLoginButton));
+        content.Controls.Add(Spacer(height: 8));
         content.Controls.Add(_watchdog);
         content.Controls.Add(_startup);
-        content.Controls.Add(Row(Spacer(50), _admin));
-        content.Controls.Add(Row(Spacer(50), _restartElevated));
+        content.Controls.Add(Indented(_admin, 54));
+        content.Controls.Add(Indented(_restartElevated, 54));
         _connectApollo.Click += (_, _) => OnConnectApollo();
         _apolloLoginButton.Click += (_, _) =>
         {
@@ -259,20 +274,29 @@ internal sealed class MainForm : Form
     {
         var content = Column();
         content.Controls.Add(_updateStatus);
-        _updateFields.Margin = new Padding(0, 6, 0, 0);
+        _updateFields.Margin = new Padding(0, 8, 0, 0);
         _updateFields.Controls.Add(Theme.Text("hserver bridge address", Theme.Small, Theme.Muted));
         _updateFields.Controls.Add(Theme.Field(_bridgeUrl));
         _updateFields.Controls.Add(Theme.Text("Read token (the one the handheld uses)", Theme.Small, Theme.Muted));
         _updateFields.Controls.Add(Theme.Field(_readToken));
         content.Controls.Add(_updateFields);
-        content.Controls.Add(Row(_saveUpdate, _installUpdate, _editUpdates));
+        var actions = Row(_saveUpdate, _cancelUpdates);
+        actions.Margin = new Padding(0, 6, 0, 0);
+        _cancelUpdates.Anchor = AnchorStyles.Left;
+        _cancelUpdates.Margin = new Padding(6, 3, 16, 3);
+        _cancelUpdates.LinkClicked += (_, _) =>
+        {
+            _editingUpdates = false;
+            RefreshAll();
+        };
+        content.Controls.Add(actions);
         _updateStatus.Margin = new Padding(0, 0, 0, 4);
         _bridgeUrl.PlaceholderText = "http://100.96.25.125:8092";
         _editUpdates.LinkClicked += (_, _) =>
         {
-            _editingUpdates = !_editingUpdates;
+            _editingUpdates = true;
             RefreshAll();
-            if (_editingUpdates) _bridgeUrl.Focus();
+            _bridgeUrl.Focus();
         };
         _saveUpdate.Click += async (_, _) =>
         {
@@ -312,11 +336,17 @@ internal sealed class MainForm : Form
         _updateStatus.Text = _app.UpdateStatus.Length > 0 ? _app.UpdateStatus
             : configured ? "Checks for updates twice a day through hserver."
             : "Add hserver's bridge address to get updates.";
-        // Once the bridge is set, the fields fold away behind a link, so the card stays short.
-        var showFields = !configured || _editingUpdates;
-        _updateFields.Visible = _saveUpdate.Visible = showFields;
-        _editUpdates.Visible = configured;
-        _editUpdates.Text = _editingUpdates ? "Cancel" : "Change update settings";
+        // Once the bridge is set, the panel folds away and the footer keeps its one line, with a link to change it.
+        var showCard = !configured || _editingUpdates;
+        if (_updatesCard is not null && _showUpdatesCard != showCard)
+        {
+            _showUpdatesCard = showCard;
+            _updatesCard.Visible = showCard;
+        }
+        _cancelUpdates.Visible = configured && _editingUpdates;
+        _editUpdates.Visible = configured && !_editingUpdates;
+        var status = _app.UpdateStatus.Length > 0 ? _app.UpdateStatus : "Checks for updates twice a day.";
+        _version.Text = configured ? $"Version {PcApi.Version}. {status}" : $"Version {PcApi.Version}";
         _installUpdate.Visible = _app.AvailableUpdate is not null;
         _installUpdate.Text = _app.AvailableUpdate is { } update ? $"Install {update.Version}" : "Install update";
         _saveUpdate.Enabled = _installUpdate.Enabled = !_app.UpdateBusy;
@@ -324,24 +354,35 @@ internal sealed class MainForm : Form
 
     private Control Footer()
     {
-        var log = Theme.Link("Open log", Theme.Background);
-        log.LinkColor = log.VisitedLinkColor = Theme.Muted;
-        log.LinkClicked += (_, _) => _app.OpenLog();
-        var apollo = Theme.Link("Apollo's web settings", Theme.Background);
-        apollo.LinkColor = apollo.VisitedLinkColor = Theme.Muted;
-        apollo.LinkClicked += (_, _) => OpenUrl("https://localhost:47990");
-        var port = Theme.Text($"Handhelds reach this PC on port {_app.Settings.Current.Port}", Theme.Small, Theme.Muted);
-        port.Margin = new Padding(0, 3, 0, 3);
-        var export = Theme.Link("Export settings", Theme.Background);
-        export.LinkColor = export.VisitedLinkColor = Theme.Muted;
-        export.LinkClicked += (_, _) => OnExportSettings();
-        var import = Theme.Link("Import settings", Theme.Background);
-        import.LinkColor = import.VisitedLinkColor = Theme.Muted;
-        import.LinkClicked += (_, _) => OnImportSettings();
-        var footer = Row(log, apollo, export, import, port);
-        footer.BackColor = Theme.Background;
-        footer.Margin = new Padding(0, 0, 0, 8);
-        return footer;
+        var links = Row(
+            FooterLink("Open log", () => _app.OpenLog()),
+            FooterLink("Apollo's web settings", () => OpenUrl("https://localhost:47990")),
+            FooterLink("Export settings", OnExportSettings),
+            FooterLink("Import settings", OnImportSettings));
+        links.BackColor = Theme.Background;
+        links.Location = new Point(2, 4);
+        _version.Margin = new Padding(0, 3, 10, 3);
+        _version.MaximumSize = new Size(440, 0);
+        _version.AutoEllipsis = true;
+        _editUpdates.Font = Theme.Small;
+        _editUpdates.Margin = new Padding(0, 3, 0, 3);
+        _footerRight.Controls.Add(_version);
+        _footerRight.Controls.Add(_editUpdates);
+        _footerRight.Location = new Point(0, 4);
+        _footer.Controls.Add(links);
+        _footer.Controls.Add(_footerRight);
+        _footerRight.SizeChanged += (_, _) => _footerRight.Left = _footer.Width - _footerRight.Width;
+        return _footer;
+    }
+
+    private static LinkLabel FooterLink(string text, Action action)
+    {
+        var link = Theme.Link(text, Theme.Background);
+        link.LinkColor = link.VisitedLinkColor = Theme.Muted;
+        link.ActiveLinkColor = Theme.Foreground;
+        link.Margin = new Padding(0, 3, 18, 3);
+        link.LinkClicked += (_, _) => action();
+        return link;
     }
 
     /// <summary>Saves every setting, paired handhelds included, to a JSON file the user picks.</summary>
@@ -411,18 +452,6 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void AddIdleChoice(FlowLayoutPanel row, string text, int minutes)
-    {
-        var button = new PillButton(text) { Tag = minutes };
-        button.Click += (_, _) => _app.Settings.Update(s => s with
-        {
-            AutoSleep = minutes == 0
-                ? s.AutoSleep with { Enabled = false }
-                : new AutoSleepSettings { Enabled = true, IdleMinutes = minutes },
-        });
-        _idleButtons.Add(button);
-        row.Controls.Add(button);
-    }
 
     // ---------- Refresh ----------
 
@@ -433,8 +462,7 @@ internal sealed class MainForm : Form
         try
         {
             var settings = _app.Settings.Current;
-            var selected = settings.AutoSleep.Enabled ? settings.AutoSleep.IdleMinutes : 0;
-            foreach (var button in _idleButtons) button.Selected = (int)button.Tag! == selected;
+            _idle.Value = settings.AutoSleep.Enabled ? settings.AutoSleep.IdleMinutes : 0;
 
             _watchdog.Checked = settings.Apollo.WatchdogEnabled;
             _startup.Checked = _app.StartsWithWindows();
@@ -443,9 +471,10 @@ internal sealed class MainForm : Form
             _solDetails.Visible = _copyPassword.Visible = settings.SolCompat.Enabled;
 
             _devices.Controls.Clear();
-            if (_handheldsCard is not null) _handheldsCard.Badge = settings.Devices.Count > 0 ? $"{settings.Devices.Count} PAIRED" : "";
+            if (_handheldsCard is not null)
+                _handheldsCard.Badge = settings.Devices.Count switch { 0 => "", 1 => "1 paired", var n => $"{n} paired" };
             if (settings.Devices.Count == 0)
-                _devices.Controls.Add(Theme.Text("No handheld paired yet.", color: Theme.Muted));
+                _devices.Controls.Add(Theme.Text("No handheld yet. Pair one to sleep, wake and launch games on this PC from it.", color: Theme.Muted));
             foreach (var device in settings.Devices)
                 _devices.Controls.Add(DeviceRow(device));
 
@@ -454,14 +483,15 @@ internal sealed class MainForm : Form
             RefreshUpdates();
 
             var hooked = _app.HooksInstalled();
-            _apolloHook.Text = hooked ? "Apollo tells PocketHub when streams start and end." : "Apollo isn't connected yet.";
-            _apolloHook.ForeColor = hooked ? Theme.Foreground : Theme.Warning;
+            _apolloHook.Text = hooked ? "Apollo tells PocketHub when streams start and end." : "Apollo isn't connected, so streams go unnoticed.";
+            _apolloHookDot.DotColor = hooked ? Theme.Secondary : Theme.Warning;
             _connectApollo.Visible = !hooked;
             var login = settings.Apollo.HasWebLogin;
             _apolloLogin.Text = login
                 ? $"The handheld can start and force close games (Apollo login \"{settings.Apollo.WebUser}\")."
                 : "Save Apollo's web login so the handheld can start and force close games.";
-            _apolloLogin.ForeColor = login ? Theme.Foreground : Theme.Muted;
+            _apolloLoginDot.DotColor = login ? Theme.Secondary : Theme.Raised;
+            _apolloLoginButton.Text = login ? "Change" : "Add login";
         }
         finally
         {
@@ -474,7 +504,7 @@ internal sealed class MainForm : Form
 
     private Control DeviceRow(PairedDevice device)
     {
-        var remove = new PillButton("Remove");
+        var remove = new PillButton("Remove", quiet: true) { Margin = new Padding(0, 4, 0, 0) };
         remove.Click += (_, _) =>
         {
             if (MessageBox.Show(this, $"Remove {device.Name}? It will need to pair again.", Text,
@@ -482,45 +512,127 @@ internal sealed class MainForm : Form
                 _app.Pairing.Revoke(device.Id);
         };
         var name = Theme.Text(device.Name, Theme.Strong);
-        name.MinimumSize = new Size(150, 0);
-        name.MaximumSize = new Size(150, 0);
+        name.Margin = new Padding(0, 0, 0, 0);
         name.AutoEllipsis = true;
-        var when = Theme.Text($"Paired {device.PairedAt.LocalDateTime:d}", Theme.Small, Theme.Muted);
-        when.MinimumSize = new Size(170, 0);
-        return Row(new StatusDot { DotColor = Theme.Secondary }, name, when, remove);
+        name.MaximumSize = new Size(270, 0);
+        var when = Theme.Text($"Paired {device.PairedAt.LocalDateTime:d MMM yyyy}", Theme.Small, Theme.Muted);
+        when.Margin = new Padding(0, 0, 0, 0);
+        var text = Column();
+        text.Controls.Add(name);
+        text.Controls.Add(when);
+        text.MinimumSize = new Size(290, 0);
+        var row = Row(new HandheldGlyph(), text, remove);
+        row.Margin = new Padding(0, 2, 0, 6);
+        return row;
     }
 
     private void RefreshStatus()
     {
         if (!Visible) return;
         var watchdog = _app.Supervisor?.Watchdog.Status;
-        _apollo.Text = "Apollo: " + _app.ApolloText();
-        _apolloDot.DotColor = watchdog switch
-        {
-            null => Theme.Warning,
-            { ApolloReady: true } => Theme.Secondary,
-            { Health: WatchdogHealth.Recovering or WatchdogHealth.Waiting } => Theme.Accent,
-            _ => Theme.Warning,
-        };
         var stream = _app.Supervisor?.Stream.Snapshot;
-        _stream.Text = _app.StreamText();
-        _streamDot.DotColor = stream?.Active == true ? Theme.Accent : Theme.Raised;
-        var sleepSoon = _app.Supervisor?.IdleSleep.SleepAt is not null;
-        _autoSleep.Text = "Auto-sleep: " + _app.AutoSleepText();
-        _autoSleep.ForeColor = sleepSoon ? Theme.Warning : Theme.Muted;
-        _keepAwake.Visible = sleepSoon;
+        var sleepAt = _app.Supervisor?.IdleSleep.SleepAt;
+        var handhelds = _app.Settings.Current.Devices.Count;
 
-        if (_app.Supervisor is null) _chip.SetStatus("Not listening", Theme.Warning);
-        else if (stream?.Active == true) _chip.SetStatus("Streaming", Theme.Accent);
-        else if (sleepSoon) _chip.SetStatus("Sleeping soon", Theme.Warning);
-        else if (watchdog?.ApolloReady == true) _chip.SetStatus("Ready to stream", Theme.Secondary);
-        else _chip.SetStatus("Apollo offline", Theme.Warning);
+        if (_app.Supervisor is null)
+            _stage.SetState("PocketHub can't listen", _app.HostError ?? "The handheld can't reach this PC.", Theme.Warning, false);
+        else if (stream?.Active == true)
+        {
+            var game = stream.Game?.Name;
+            var to = stream.Client is { } client && client != StreamTracker.WebLaunchClient ? $"to {client} " : "";
+            var since = stream.Since is { } start ? $"for {Duration(DateTimeOffset.UtcNow - start)}" : "";
+            _stage.SetState(game is null ? "Streaming" : $"Streaming {game}", $"Streaming {to}{since}".Trim() + ".", Theme.Accent, true);
+        }
+        else if (stream?.Game is { } paused)
+            _stage.SetState($"{paused.Name} is paused", "Nobody is watching. Resume it from the handheld, or force close it there.", Theme.Accent, false);
+        else if (watchdog?.ApolloReady == true)
+            _stage.SetState("Ready to stream", ReadyDetail(watchdog.ServerInfo?.AppVersion, handhelds), Theme.Secondary, false);
+        else if (watchdog?.Health == WatchdogHealth.Missing)
+            _stage.SetState("Apollo isn't installed", "Install Apollo on this PC, then PocketHub picks it up on its own.", Theme.Warning, false);
+        else if (watchdog?.Health == WatchdogHealth.Recovering)
+            _stage.SetState("Restarting Apollo", "Apollo stopped answering, so PocketHub is starting it again.", Theme.Accent, false);
+        else
+            _stage.SetState("Apollo isn't answering", "Apollo: " + _app.ApolloText(), Theme.Warning, false);
+
+        _stage.SetSleep(sleepAt is not null ? _app.AutoSleepText()
+            : _app.Settings.Current.AutoSleep.Enabled ? $"Sleeps {_app.AutoSleepText()}" : "Auto-sleep is off", sleepAt is not null);
+        _keepAwake.Visible = sleepAt is not null;
+        _sleepNow.Visible = _app.Supervisor is not null;
+        RefreshArt(stream);
 
         var elevated = WindowsSetup.IsElevated;
         _admin.Text = elevated ? "Running as administrator." : "Not running as administrator, so Apollo can't be restarted.";
-        _admin.Visible = _startup.Checked || !elevated;
+        _admin.Parent!.Visible = _startup.Checked || !elevated;
         _restartElevated.Visible = !elevated && _startup.Checked;
         EqualizeCards();
+    }
+
+    private static string ReadyDetail(string? apolloVersion, int handhelds)
+    {
+        var apollo = apolloVersion is { Length: > 0 } ? $"Apollo {apolloVersion} is answering" : "Apollo is answering";
+        return handhelds switch
+        {
+            0 => $"{apollo}. Pair a handheld to start streaming from it.",
+            1 => $"{apollo}. Your handheld can wake, launch and stream.",
+            _ => $"{apollo}. {handhelds} handhelds can wake, launch and stream.",
+        };
+    }
+
+    private static string Duration(TimeSpan span) => span.TotalMinutes < 1 ? "under a minute"
+        : span.TotalHours < 1 ? $"{(int)span.TotalMinutes} min"
+        : $"{(int)span.TotalHours} h {span.Minutes} min";
+
+    /// <summary>Shows the box art of the game on the PC, from the library the handhelds browse, read off the UI thread.</summary>
+    private void RefreshArt(StreamSnapshot? stream)
+    {
+        var library = _app.Library;
+        var cover = stream?.Game is { } game && library is not null ? FindGame(library.Current, game)?.Cover : null;
+        if (cover == _artCover) return;
+        _artCover = cover;
+        var request = ++_artRequest;
+        if (cover is null || library is null)
+        {
+            _stage.Art = null;
+            return;
+        }
+        _ = LoadArtAsync(library, cover, request);
+    }
+
+    private static LibraryGame? FindGame(LibrarySnapshot library, StreamGame game) =>
+        (game.Uuid is { } uuid ? library.Games.FirstOrDefault(g => string.Equals(g.Uuid, uuid, StringComparison.OrdinalIgnoreCase)) : null)
+        ?? library.Games.FirstOrDefault(g => string.Equals(g.Name, game.Name, StringComparison.OrdinalIgnoreCase));
+
+    private async Task LoadArtAsync(AppLibrary library, string cover, int request)
+    {
+        Image? art = null;
+        try
+        {
+            art = await Task.Run(async () =>
+                await library.ReadCoverAsync(cover, CancellationToken.None) is { } image ? Decode(image.Bytes) : null);
+        }
+        catch (Exception e) when (e is ArgumentException or ExternalException or OutOfMemoryException or IOException)
+        {
+            // WebP or a broken file: keep the PocketHub mark.
+        }
+        if (IsDisposed || request != _artRequest)
+        {
+            art?.Dispose();
+            return;
+        }
+        _stage.Art = art;
+    }
+
+    /// <summary>Decodes box art to a small bitmap, so the window holds a few hundred KB at most.</summary>
+    private static Bitmap Decode(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        using var image = Image.FromStream(stream);
+        var scale = Math.Min(1f, 256f / image.Height);
+        var small = new Bitmap(Math.Max(1, (int)(image.Width * scale)), Math.Max(1, (int)(image.Height * scale)));
+        using var g = Graphics.FromImage(small);
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.DrawImage(image, 0, 0, small.Width, small.Height);
+        return small;
     }
 
     // ---------- Actions ----------
@@ -587,6 +699,7 @@ internal sealed class MainForm : Form
         if (IsHandleCreated && !IsDisposed) BeginInvoke(action);
     }
 
+
     // ---------- Layout helpers ----------
 
     private static FlowLayoutPanel Column() => new()
@@ -596,7 +709,7 @@ internal sealed class MainForm : Form
         AutoSizeMode = AutoSizeMode.GrowAndShrink,
         WrapContents = false,
         Margin = new Padding(0),
-        BackColor = Theme.Surface,
+        BackColor = Theme.Panel,
     };
 
     private static FlowLayoutPanel Row(params Control[] controls)
@@ -608,7 +721,7 @@ internal sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = false,
             Margin = new Padding(0, 2, 0, 2),
-            BackColor = Theme.Surface,
+            BackColor = Theme.Panel,
         };
         foreach (var control in controls)
         {
@@ -618,10 +731,28 @@ internal sealed class MainForm : Form
         return row;
     }
 
+    /// <summary>A state line in a panel: a dot, the words, and the button that changes it on the right.</summary>
+    private static FlowLayoutPanel StatusRow(StatusDot dot, Label text, Control action)
+    {
+        dot.Anchor = AnchorStyles.Left;
+        dot.Margin = new Padding(0, 0, 10, 0);
+        text.MinimumSize = new Size(262, 0);
+        text.MaximumSize = new Size(262, 0);
+        text.Margin = new Padding(0, 4, 12, 4);
+        action.Anchor = AnchorStyles.Left;
+        action.Margin = new Padding(0, 4, 0, 4);
+        var row = Row(dot, text, action);
+        row.Margin = new Padding(0, 0, 0, 6);
+        return row;
+    }
+
+    /// <summary>A row that lines [control] up with the text after a dot (22) or a toggle (54).</summary>
+    private static FlowLayoutPanel Indented(Control control, int indent = 22) => Row(Spacer(indent), control);
+
     private static Control Spacer(int width = 0, int height = 0) => new Panel
     {
         Size = new Size(Math.Max(width, 1), Math.Max(height, 1)),
         Margin = new Padding(0),
-        BackColor = Theme.Surface,
+        BackColor = Theme.Panel,
     };
 }
