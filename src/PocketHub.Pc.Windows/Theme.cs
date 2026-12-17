@@ -222,7 +222,7 @@ internal sealed class FieldFrame : Panel
 /// <summary>A settings panel: a rounded surface with a condensed title and, on the right, a short note such as a count.</summary>
 internal sealed class Card : Panel
 {
-    private const int TitleTop = 16;
+    private const int TitleTop = 15;
 
     private readonly string _title;
     private readonly Control _content;
@@ -236,8 +236,8 @@ internal sealed class Card : Panel
         _content = content;
         DoubleBuffered = true;
         BackColor = Theme.Background;
-        Padding = new Padding(22, 54, 22, 20);
-        Margin = new Padding(0, 0, 0, 14);
+        Padding = new Padding(22, 50, 22, 18);
+        Margin = new Padding(0, 0, 0, 12);
         content.BackColor = Theme.Panel;
         content.Location = new Point(Padding.Left, Padding.Top);
         Controls.Add(content);
@@ -307,7 +307,7 @@ internal sealed class Card : Panel
             using var edge = new Pen(Theme.Hairline);
             g.DrawPath(edge, path);
         }
-        TextRenderer.DrawText(g, _title, Theme.Heading, new Point(Padding.Left - 2, TitleTop), Theme.Foreground, TextFormatFlags.NoPadding);
+        TextRenderer.DrawText(g, _title, Theme.Heading, new Point(Padding.Left + 3, TitleTop), Theme.Foreground, TextFormatFlags.NoPadding);
         if (_badge.Length > 0)
         {
             var size = TextRenderer.MeasureText(g, _badge, Theme.Small, Size.Empty, TextFormatFlags.NoPadding);
@@ -324,9 +324,9 @@ internal sealed class Card : Panel
 /// </summary>
 internal sealed class StatusStage : Panel
 {
-    private const int ArtWidth = 96;
-    private const int ArtHeight = 128;
-    private const int Inset = 24;
+    private const int ArtWidth = 84;
+    private const int ArtHeight = 112;
+    private const int Inset = 20;
 
     private readonly Icon _mark;
     private Image? _art;
@@ -344,7 +344,7 @@ internal sealed class StatusStage : Panel
         BackColor = Theme.Background;
         Height = ArtHeight + Inset * 2;
         Width = 960;
-        Margin = new Padding(0, 0, 0, 14);
+        Margin = new Padding(0, 0, 0, 12);
         Actions = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.RightToLeft,
@@ -361,7 +361,7 @@ internal sealed class StatusStage : Panel
     /// <summary>Buttons on the right of the stage, laid out from the right edge.</summary>
     public FlowLayoutPanel Actions { get; }
 
-    private int TextLeft => Inset + ArtWidth + 26;
+    private int TextLeft => Inset + ArtWidth + 24;
 
     public void SetState(string headline, string detail, Color tone, bool live)
     {
@@ -450,7 +450,7 @@ internal sealed class StatusStage : Panel
             {
                 using var tile = new SolidBrush(Theme.Mix(Theme.Surface, Theme.Background, 0.55f));
                 g.FillPath(tile, artPath);
-                var mark = new Rectangle(art.X + (art.Width - 64) / 2, art.Y + (art.Height - 64) / 2, 64, 64);
+                var mark = new Rectangle(art.X + (art.Width - 56) / 2, art.Y + (art.Height - 56) / 2, 56, 56);
                 g.DrawIcon(_mark, mark);
             }
             using var edge = new Pen(Color.FromArgb(40, Color.White));
@@ -465,7 +465,7 @@ internal sealed class StatusStage : Panel
 
         var right = Actions.Visible && Actions.Width > 0 ? Actions.Left - 16 : Width - Inset;
         var textWidth = Math.Max(80, right - TextLeft);
-        var y = Inset + 6;
+        var y = Inset + 2;
         // The status dot sits on the headline's cap height, so the state reads before the words do.
         var headlineHeight = TextRenderer.MeasureText(g, "Hg", Theme.Display, Size.Empty, TextFormatFlags.NoPadding).Height;
         using (var dot = new SolidBrush(_tone))

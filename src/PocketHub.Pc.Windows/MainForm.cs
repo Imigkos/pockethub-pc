@@ -41,9 +41,21 @@ internal sealed class MainForm : Form
     private readonly PillButton _installUpdate = new("Install update", primary: true) { Visible = false };
     private readonly FlowLayoutPanel _updateFields = Column();
     private readonly LinkLabel _editUpdates = Theme.Link("Change update settings");
+    private readonly LinkLabel _cancelUpdates = Theme.Link("Cancel");
     private readonly Panel _footer = new() { Height = 30, BackColor = Theme.Background, Margin = new Padding(0, 2, 0, 6) };
-    private readonly Label _version = Theme.Text($"Version {PcApi.Version} on {Environment.MachineName}", Theme.Small, Theme.Faint);
+    private readonly Label _version = Theme.Text("", Theme.Small, Theme.Faint);
+    private readonly FlowLayoutPanel _footerRight = new()
+    {
+        FlowDirection = FlowDirection.LeftToRight,
+        AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        WrapContents = false,
+        BackColor = Theme.Background,
+        Margin = new Padding(0),
+    };
     private Card? _handheldsCard;
+    private Card? _updatesCard;
+    private bool _showUpdatesCard = true;
     private bool _editingUpdates;
 
     private string? _artCover;
@@ -73,7 +85,8 @@ internal sealed class MainForm : Form
         _stage = new StatusStage(_mark);
         _stage.Actions.Controls.Add(_sleepNow);
         _stage.Actions.Controls.Add(_keepAwake);
-        _sleepNow.Margin = _keepAwake.Margin = new Padding(8, 0, 0, 0);
+        _stage.Actions.Controls.Add(_installUpdate);
+        _sleepNow.Margin = _keepAwake.Margin = _installUpdate.Margin = new Padding(8, 0, 0, 0);
         _sleepNow.Click += (_, _) => _app.SleepNow();
         _keepAwake.Click += (_, _) => _app.KeepAwake();
 
@@ -81,11 +94,12 @@ internal sealed class MainForm : Form
         left.BackColor = Theme.Background;
         left.Margin = new Padding(0, 0, Gutter, 0);
         left.Controls.Add(_handheldsCard = new Card("Handhelds", HandheldContent()));
-        left.Controls.Add(new Card("Updates", UpdateContent()));
+        left.Controls.Add(new Card("Sleep", SleepContent()));
         var right = Column();
         right.BackColor = Theme.Background;
-        right.Controls.Add(new Card("Sleep", SleepContent()));
         right.Controls.Add(new Card("Apollo", ApolloContent()));
+        // Only while updates aren't set up or are being changed; otherwise the footer carries their one line.
+        right.Controls.Add(_updatesCard = new Card("Updates", UpdateContent()));
         _columns = [left, right];
         var columns = Row(left, right);
         columns.BackColor = Theme.Background;
@@ -136,10 +150,10 @@ internal sealed class MainForm : Form
     {
         var heights = new int[_columns.Length];
         var width = 0;
-        var columnWidth = Math.Max(ColumnWidth, _columns.SelectMany(c => c.Controls.OfType<Card>()).Select(c => c.ContentWidth).DefaultIfEmpty(0).Max());
+        var columnWidth = Math.Max(ColumnWidth, _columns.SelectMany(VisibleCards).Select(c => c.ContentWidth).DefaultIfEmpty(0).Max());
         for (var i = 0; i < _columns.Length; i++)
         {
-            var cards = _columns[i].Controls.OfType<Card>().ToList();
+            var cards = VisibleCards(_columns[i]);
             foreach (var card in cards) card.MinWidth = columnWidth;
             heights[i] = cards.Sum(c => c.NaturalHeight + c.Margin.Vertical);
             width += columnWidth + _columns[i].Margin.Horizontal;
@@ -147,15 +161,19 @@ internal sealed class MainForm : Form
         var tallest = heights.Length == 0 ? 0 : heights.Max();
         for (var i = 0; i < _columns.Length; i++)
         {
-            if (_columns[i].Controls.OfType<Card>().LastOrDefault() is { } last) last.ExtraHeight = tallest - heights[i];
+            var cards = VisibleCards(_columns[i]);
+            for (var j = 0; j < cards.Count; j++) cards[j].ExtraHeight = j == cards.Count - 1 ? tallest - heights[i] : 0;
         }
         if (_stage.Width != width) _stage.Width = width;
         if (_footer.Width != width)
         {
             _footer.Width = width;
-            _version.Left = width - _version.Width;
+            _footerRight.Left = width - _footerRight.Width;
         }
     }
+
+    private List<Card> VisibleCards(FlowLayoutPanel column) =>
+        column.Controls.OfType<Card>().Where(c => c != _updatesCard || _showUpdatesCard).ToList();
 
     protected override void OnVisibleChanged(EventArgs e)
     {
@@ -231,16 +249,13 @@ internal sealed class MainForm : Form
     private Control ApolloContent()
     {
         var content = Column();
-        content.Controls.Add(Row(_apolloHookDot, _apolloHook));
-        content.Controls.Add(Indented(_connectApollo));
-        content.Controls.Add(Row(_apolloLoginDot, _apolloLogin));
-        content.Controls.Add(Indented(_apolloLoginButton));
-        content.Controls.Add(Spacer(height: 6));
+        content.Controls.Add(StatusRow(_apolloHookDot, _apolloHook, _connectApollo));
+        content.Controls.Add(StatusRow(_apolloLoginDot, _apolloLogin, _apolloLoginButton));
+        content.Controls.Add(Spacer(height: 8));
         content.Controls.Add(_watchdog);
         content.Controls.Add(_startup);
         content.Controls.Add(Indented(_admin, 54));
         content.Controls.Add(Indented(_restartElevated, 54));
-        _apolloHook.MaximumSize = _apolloLogin.MaximumSize = new Size(420, 0);
         _connectApollo.Click += (_, _) => OnConnectApollo();
         _apolloLoginButton.Click += (_, _) =>
         {
@@ -265,18 +280,23 @@ internal sealed class MainForm : Form
         _updateFields.Controls.Add(Theme.Text("Read token (the one the handheld uses)", Theme.Small, Theme.Muted));
         _updateFields.Controls.Add(Theme.Field(_readToken));
         content.Controls.Add(_updateFields);
-        var actions = Row(_saveUpdate, _installUpdate, _editUpdates);
+        var actions = Row(_saveUpdate, _cancelUpdates);
         actions.Margin = new Padding(0, 6, 0, 0);
-        _editUpdates.Anchor = AnchorStyles.Left;
-        _editUpdates.Margin = new Padding(2, 3, 16, 3);
+        _cancelUpdates.Anchor = AnchorStyles.Left;
+        _cancelUpdates.Margin = new Padding(6, 3, 16, 3);
+        _cancelUpdates.LinkClicked += (_, _) =>
+        {
+            _editingUpdates = false;
+            RefreshAll();
+        };
         content.Controls.Add(actions);
         _updateStatus.Margin = new Padding(0, 0, 0, 4);
         _bridgeUrl.PlaceholderText = "http://100.96.25.125:8092";
         _editUpdates.LinkClicked += (_, _) =>
         {
-            _editingUpdates = !_editingUpdates;
+            _editingUpdates = true;
             RefreshAll();
-            if (_editingUpdates) _bridgeUrl.Focus();
+            _bridgeUrl.Focus();
         };
         _saveUpdate.Click += async (_, _) =>
         {
@@ -316,11 +336,17 @@ internal sealed class MainForm : Form
         _updateStatus.Text = _app.UpdateStatus.Length > 0 ? _app.UpdateStatus
             : configured ? "Checks for updates twice a day through hserver."
             : "Add hserver's bridge address to get updates.";
-        // Once the bridge is set, the fields fold away behind a link, so the panel stays short.
-        var showFields = !configured || _editingUpdates;
-        _updateFields.Visible = _saveUpdate.Visible = showFields;
-        _editUpdates.Visible = configured;
-        _editUpdates.Text = _editingUpdates ? "Cancel" : "Change update settings";
+        // Once the bridge is set, the panel folds away and the footer keeps its one line, with a link to change it.
+        var showCard = !configured || _editingUpdates;
+        if (_updatesCard is not null && _showUpdatesCard != showCard)
+        {
+            _showUpdatesCard = showCard;
+            _updatesCard.Visible = showCard;
+        }
+        _cancelUpdates.Visible = configured && _editingUpdates;
+        _editUpdates.Visible = configured && !_editingUpdates;
+        var status = _app.UpdateStatus.Length > 0 ? _app.UpdateStatus : "Checks for updates twice a day.";
+        _version.Text = configured ? $"Version {PcApi.Version}. {status}" : $"Version {PcApi.Version}";
         _installUpdate.Visible = _app.AvailableUpdate is not null;
         _installUpdate.Text = _app.AvailableUpdate is { } update ? $"Install {update.Version}" : "Install update";
         _saveUpdate.Enabled = _installUpdate.Enabled = !_app.UpdateBusy;
@@ -335,11 +361,17 @@ internal sealed class MainForm : Form
             FooterLink("Import settings", OnImportSettings));
         links.BackColor = Theme.Background;
         links.Location = new Point(2, 4);
-        _version.Location = new Point(0, 7);
-        _version.Margin = new Padding(0);
+        _version.Margin = new Padding(0, 3, 10, 3);
+        _version.MaximumSize = new Size(440, 0);
+        _version.AutoEllipsis = true;
+        _editUpdates.Font = Theme.Small;
+        _editUpdates.Margin = new Padding(0, 3, 0, 3);
+        _footerRight.Controls.Add(_version);
+        _footerRight.Controls.Add(_editUpdates);
+        _footerRight.Location = new Point(0, 4);
         _footer.Controls.Add(links);
-        _footer.Controls.Add(_version);
-        _version.SizeChanged += (_, _) => _version.Left = _footer.Width - _version.Width;
+        _footer.Controls.Add(_footerRight);
+        _footerRight.SizeChanged += (_, _) => _footerRight.Left = _footer.Width - _footerRight.Width;
         return _footer;
     }
 
@@ -451,15 +483,15 @@ internal sealed class MainForm : Form
             RefreshUpdates();
 
             var hooked = _app.HooksInstalled();
-            _apolloHook.Text = hooked ? "Apollo tells PocketHub when streams start and end." : "Apollo isn't connected yet, so streams go unnoticed.";
+            _apolloHook.Text = hooked ? "Apollo tells PocketHub when streams start and end." : "Apollo isn't connected, so streams go unnoticed.";
             _apolloHookDot.DotColor = hooked ? Theme.Secondary : Theme.Warning;
-            _connectApollo.Parent!.Visible = !hooked;
+            _connectApollo.Visible = !hooked;
             var login = settings.Apollo.HasWebLogin;
             _apolloLogin.Text = login
                 ? $"The handheld can start and force close games (Apollo login \"{settings.Apollo.WebUser}\")."
                 : "Save Apollo's web login so the handheld can start and force close games.";
             _apolloLoginDot.DotColor = login ? Theme.Secondary : Theme.Raised;
-            _apolloLoginButton.Text = login ? "Change web login" : "Apollo web login";
+            _apolloLoginButton.Text = login ? "Change" : "Add login";
         }
         finally
         {
@@ -696,6 +728,21 @@ internal sealed class MainForm : Form
             if (control is Label label) label.Anchor = AnchorStyles.Left;
             row.Controls.Add(control);
         }
+        return row;
+    }
+
+    /// <summary>A state line in a panel: a dot, the words, and the button that changes it on the right.</summary>
+    private static FlowLayoutPanel StatusRow(StatusDot dot, Label text, Control action)
+    {
+        dot.Anchor = AnchorStyles.Left;
+        dot.Margin = new Padding(0, 0, 10, 0);
+        text.MinimumSize = new Size(262, 0);
+        text.MaximumSize = new Size(262, 0);
+        text.Margin = new Padding(0, 4, 12, 4);
+        action.Anchor = AnchorStyles.Left;
+        action.Margin = new Padding(0, 4, 0, 4);
+        var row = Row(dot, text, action);
+        row.Margin = new Padding(0, 0, 0, 6);
         return row;
     }
 
