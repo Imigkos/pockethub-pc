@@ -48,6 +48,8 @@ public static class PcApi
         var current = settings.Current;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
+        // Quitting, updating and restarting as administrator wait for this; an open event stream ends on its own.
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(3));
         logging?.Invoke(builder.Logging);
 
         var mainPort = portOverride ?? current.Port;

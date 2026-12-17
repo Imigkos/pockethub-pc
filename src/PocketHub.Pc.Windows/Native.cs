@@ -62,10 +62,6 @@ internal static partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CloseHandle(IntPtr handle);
 
-    [LibraryImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static partial bool DestroyIcon(IntPtr handle);
-
     [LibraryImport("user32.dll")]
     internal static partial IntPtr GetForegroundWindow();
 

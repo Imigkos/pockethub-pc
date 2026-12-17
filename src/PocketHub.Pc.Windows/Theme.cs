@@ -68,27 +68,14 @@ internal static partial class Theme
     private static int ColorRef(Color c) => c.R | c.G << 8 | c.B << 16;
 
     /// <summary>
-    /// The app's mark: an accent tile with a dark P, readable on both light and dark taskbars. The caller owns the
-    /// icon and frees its handle with Native.DestroyIcon.
+    /// The app's mark (an accent tile with a dark P), from app.ico, the same file Windows shows for the .exe.
+    /// [size] picks the closest image in the file; the caller disposes the icon.
     /// </summary>
     public static Icon AppIcon(int size = 32)
     {
-        using var bitmap = new Bitmap(size, size);
-        using (var g = Graphics.FromImage(bitmap))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            g.Clear(Color.Transparent);
-            var tile = new Rectangle(1, 1, size - 2, size - 2);
-            using (var path = Rounded(tile, size / 4))
-            using (var fill = new SolidBrush(Accent))
-                g.FillPath(fill, path);
-            using var font = new Font("Segoe UI", size * 0.56f, FontStyle.Bold, GraphicsUnit.Pixel);
-            using var ink = new SolidBrush(Background);
-            using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString("P", font, ink, new RectangleF(0, size * 0.02f, size, size), format);
-        }
-        return Icon.FromHandle(bitmap.GetHicon());
+        using var stream = typeof(Theme).Assembly.GetManifestResourceStream("PocketHub.app.ico")
+            ?? throw new InvalidOperationException("app.ico isn't embedded.");
+        return new Icon(stream, size, size);
     }
 
     /// <summary>A text box drawn as a rounded field, with an accent outline while it has focus.</summary>

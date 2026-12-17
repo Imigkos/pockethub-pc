@@ -246,7 +246,9 @@ internal sealed class AppController : IDisposable
                 new WindowsGameProcesses());
             var host = PcApi.Build(Settings, Pairing, platform, IPAddress.IPv6Any,
                 logging: l => l.AddProvider(new FileLoggerProvider(Log)));
-            host.StartAsync().GetAwaiter().GetResult();
+            // Started and stopped off the UI thread. Started from it, the hosted services' awaits would come back to the
+            // UI thread, and a stop that waits for them there (Restart as administrator, Quit) would never finish.
+            OffUi(() => host.StartAsync());
             _host = host;
             HostError = null;
             var supervisor = host.Services.GetRequiredService<PcSupervisor>();
@@ -281,9 +283,10 @@ internal sealed class AppController : IDisposable
         _host = null;
         Supervisor = null;
         if (host is null) return;
+        var watch = Stopwatch.StartNew();
         try
         {
-            host.StopAsync().GetAwaiter().GetResult();
+            OffUi(() => host.StopAsync());
         }
         catch (Exception e)
         {
@@ -291,9 +294,20 @@ internal sealed class AppController : IDisposable
         }
         finally
         {
-            host.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            try
+            {
+                OffUi(() => host.DisposeAsync().AsTask());
+            }
+            catch (Exception e)
+            {
+                Log.Write("warn", "host", e.Message);
+            }
         }
+        Log.Info($"Server stopped in {watch.ElapsedMilliseconds} ms");
     }
+
+    /// <summary>Runs [work] on the thread pool and waits, so none of its awaits need the (blocked) UI thread.</summary>
+    private static void OffUi(Func<Task> work) => Task.Run(work).GetAwaiter().GetResult();
 
     private void RestartHostIfNeeded()
     {

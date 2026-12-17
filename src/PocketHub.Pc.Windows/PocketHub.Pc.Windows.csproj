@@ -12,6 +12,7 @@
     <AssemblyName>PocketHubPc</AssemblyName>
     <RootNamespace>PocketHub.Pc.Windows</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Product>PocketHub PC</Product>
     <Version>0.1.0</Version>
@@ -21,6 +22,10 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.1" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="app.ico" LogicalName="PocketHub.app.ico" />
   </ItemGroup>
 
   <ItemGroup>
