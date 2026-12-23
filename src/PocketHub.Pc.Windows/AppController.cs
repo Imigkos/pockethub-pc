@@ -24,6 +24,8 @@ internal sealed class AppController : IDisposable
     {
         Log = log;
         _ui = ui;
+        // First, so the settings are read after the copy from before sign-in made its last change to them.
+        TakeOver(SettingsStore.Peek(AppPaths.Settings));
         Settings = new SettingsStore(AppPaths.Settings);
         Pairing = new Pairing(Settings, TimeProvider.System);
         Apollo = new WindowsApolloService(() => Settings.Current.Apollo.ServiceName);
@@ -36,6 +38,8 @@ internal sealed class AppController : IDisposable
 
         Log.Info($"Started {PcApi.Version}, elevated={WindowsSetup.IsElevated}, path={WindowsSetup.ExePath}");
         SelfUpdate.CleanUp();
+        // Installs from before the boot task existed get it on their first start as administrator, without a prompt.
+        Task.Run(() => WindowsSetup.AddMissingBootTask(Log.Info));
         StartHost();
         // First check a minute after start, then twice a day. Costs one small request when idle.
         _updateTimer = new System.Threading.Timer(_ => OnUi(() => _ = CheckForUpdateAsync(quiet: true)), null, TimeSpan.FromMinutes(1), UpdateCheckInterval);
@@ -231,7 +235,16 @@ internal sealed class AppController : IDisposable
 
     // ---------- HTTP host ----------
 
-    private void StartHost()
+    /// <summary>Has the copy that ran before sign-in quit. True when there was one and its port is free now.</summary>
+    private bool TakeOver(PcSettings settings)
+    {
+        var taken = false;
+        OffUi(async () => taken = await HandOver.TakeOverAsync(settings));
+        if (taken) Log.Info("Took over from the copy that ran before sign-in");
+        return taken;
+    }
+
+    private void StartHost(bool retry = true)
     {
         var settings = Settings.Current;
         _hostShape = (settings.Port, settings.SolCompat.Enabled, settings.SolCompat.Port);
@@ -271,6 +284,12 @@ internal sealed class AppController : IDisposable
         }
         catch (Exception e)
         {
+            // The copy from before sign-in may have started listening just after the first look.
+            if (retry && TakeOver(settings))
+            {
+                StartHost(retry: false);
+                return;
+            }
             Log.Write("error", "host", e.ToString());
             _host = null;
             Supervisor = null;
@@ -373,7 +392,7 @@ internal sealed class AppController : IDisposable
 
     public bool StartsWithWindows() => WindowsSetup.TaskExists();
 
-    /// <summary>Creates the logon task and firewall rule (one UAC prompt). Returns an error message or null.</summary>
+    /// <summary>Creates the logon and boot tasks and the firewall rule (one UAC prompt). Returns an error message or null.</summary>
     public string? EnableStartWithWindows()
     {
         Log.Info("Setting up Start with Windows");

@@ -7,7 +7,7 @@ A small Windows app that pairs with **PocketHub Stream** on the handheld. It:
 - restarts Apollo when it stops answering,
 - sleeps the PC when a stream has ended and nobody has used the PC for a while.
 
-It is a normal Windows app with one window. Minimizing or closing the window sends it to the notification area (bottom right), where it keeps running; right-click the tray icon to quit. When it starts with Windows it opens straight into the tray. Waking the PC stays with UpSnap's Wake-on-LAN, because a sleeping PC can't answer.
+It is a normal Windows app with one window. Minimizing or closing the window sends it to the notification area (bottom right), where it keeps running; right-click the tray icon to quit. When it starts with Windows it opens straight into the tray, and after a boot it already runs without a window [before you sign in](#before-you-sign-in). Waking the PC stays with UpSnap's Wake-on-LAN, because a sleeping PC can't answer.
 
 It only answers on LAN, link-local and Tailscale addresses, and everything except `/v1/health` needs a token that the handheld gets by pairing.
 
@@ -15,7 +15,7 @@ It only answers on LAN, link-local and Tailscale addresses, and everything excep
 
 1. Download `PocketHubPc-<version>-win-x64.zip` from the latest release (or from the latest run of the **Windows** workflow), and unzip it to a folder that stays, for example `%LOCALAPPDATA%\Programs\PocketHub PC`.
 2. Run `PocketHubPc.exe`. The PocketHub PC window opens.
-3. Tick **Start with Windows**. Windows asks for permission once. This adds a logon task that starts PocketHub PC as administrator (so it can restart Apollo), in the tray, without asking again, plus a firewall rule for LAN and Tailscale. Then click **Restart as administrator** (or sign out and in).
+3. Tick **Start with Windows**. Windows asks for permission once. This adds a logon task that starts PocketHub PC as administrator (so it can restart Apollo), in the tray, without asking again, a boot task that runs it before you sign in, and a firewall rule for LAN and Tailscale. Then click **Restart as administrator** (or sign out and in).
 4. Click **Connect to Apollo**. PocketHub adds its commands to Apollo's *global prep* and *state* commands (keeping yours, with a backup of `sunshine.conf`) and restarts Apollo. From then on Apollo tells PocketHub when a stream starts, pauses, resumes and stops.
 5. Choose **Pair a handheld…** and enter the code on the handheld.
 
@@ -37,11 +37,20 @@ UpSnap's Sleep button calls `http://<PC>:<port>/sleep?format=JSON`. PocketHub ca
 | Handhelds | Paired handhelds. **Pair a handheld…** shows a 6-digit code for 5 minutes plus the PC's LAN and Tailscale addresses; **Remove** revokes a token. |
 | Sleep after a stream ends | Never, or after 10, 20 (default), 30 or 60 idle minutes. |
 | Restart Apollo if it stops answering | On by default. |
-| Start with Windows | Logon task, as administrator, opens in the tray, no UAC prompt. |
+| Start with Windows | Logon task, as administrator, opens in the tray, no UAC prompt. Also a boot task for the time [before you sign in](#before-you-sign-in). |
 | Connect to Apollo | Adds the stream start/stop hook to Apollo. |
 | Keep awake, Sleep now, Open log | **Keep awake** shows while idle sleep counts down; clicking the "sleeps in a minute" notification does the same. |
 
 The tray icon: left-click opens the window; right-click for Open, Sleep now and Quit.
+
+### Before you sign in
+
+After a boot, the task **PocketHub PC before sign-in** runs the app without a window or tray icon, as your Windows user and without storing your password. The handheld can see the PC, read the library and put it to sleep, and Apollo is restarted if it hangs. To play, stream the Desktop and sign in; about 10 seconds later the tray app starts and takes over.
+
+- Games can't be launched yet, because Apollo refuses to start programs before someone signs in. The handheld is told to sign in first (`409 sign_in_needed`).
+- Pairing needs the window, so it waits until you signed in. So does idle sleep: Windows doesn't say when someone last typed at the sign-in screen.
+- It covers a boot, not signing out: after you sign out, the app runs again from the next boot or sign-in.
+- An install that already starts with Windows adds this task by itself the first time the new version runs as administrator. Turning off **Start with Windows** removes both tasks.
 
 ### Idle sleep
 
@@ -66,7 +75,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 | `GET /v1/library` | `Bearer <token>` | The PC game library, see below. `ETag` is the revision; send it as `If-None-Match` to get `304` when nothing changed |
 | `GET /v1/library/covers/{sha256}` | `Bearer <token>` | The box art bytes (`image/png`, `image/jpeg` or `image/webp`, at most 3 MB), cacheable forever; `404` if no game has it |
 | `GET /v1/events` | `Bearer <token>` | Server-sent events, see below. `503 too_many_listeners` past 8 at once |
-| `POST /v1/games/launch` `{"uuid","width","height","fps","hdr","replace"}` | `Bearer <token>` | `202 {"accepted":true,"state":"starting"}`; `200 {…,"alreadyRunning":true}` when that game already runs; `409 game_running` (with `running`) when another game runs and `replace` isn't true; `409 apollo_login_missing` / `apollo_login_rejected`; `503 apollo_unreachable`; `502 apollo_refused` with Apollo's message |
+| `POST /v1/games/launch` `{"uuid","width","height","fps","hdr","replace"}` | `Bearer <token>` | `202 {"accepted":true,"state":"starting"}`; `200 {…,"alreadyRunning":true}` when that game already runs; `409 game_running` (with `running`) when another game runs and `replace` isn't true; `409 sign_in_needed` at the Windows sign-in screen; `409 apollo_login_missing` / `apollo_login_rejected`; `503 apollo_unreachable`; `502 apollo_refused` with Apollo's message |
 | `POST /v1/games/kill` | `Bearer <token>` | `200 {"killed","apolloClosed","process":{"name","pid"}}`; `409 nothing_running`; `502 kill_failed` |
 
 `GET /v1/status`, schema 1 (fields are only ever added):
@@ -77,7 +86,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
   "service": "pockethub-pc",
   "version": "0.1.12",
   "pcName": "GAMING-PC",
-  "power": { "state": "awake", "appUptimeSec": 5230, "userIdleSec": 41 },
+  "power": { "state": "awake", "appUptimeSec": 5230, "userIdleSec": 41, "signedIn": true },
   "apollo": {
     "ready": true,
     "service": "running",
@@ -99,6 +108,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 ```
 
 - `power.state`: `awake`, or `sleeping` once a sleep request is being carried out.
+- `power.signedIn`: false after a boot until someone signs in to Windows and the tray app takes over. `userIdleSec` is 0 until then.
 - `apollo.service`: `missing`, `stopped`, `starting`, `running`, `stopping`, `other`.
 - `apollo.watchdog.health`: `ok`, `waiting`, `recovering`, `gave_up`, `missing`, `disabled`.
 - `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit.
