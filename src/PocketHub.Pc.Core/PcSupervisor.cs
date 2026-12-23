@@ -16,6 +16,7 @@ public enum IdleSleepCanceller { Pc, Handheld }
 public sealed class PcSupervisor : BackgroundService
 {
     public static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan ShortestSleep = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan SleepDelay = TimeSpan.FromSeconds(2);
 
     private readonly SettingsStore _settings;
@@ -29,6 +30,11 @@ public sealed class PcSupervisor : BackgroundService
     private ITimer? _pendingSleep;
     private SleepReason? _pendingReason;
     private DateTimeOffset? _warnedFor;
+    private readonly DownloadMonitor? _downloads;
+    /// <summary>When the PC woke, while nobody has used or streamed from it since. Null otherwise.</summary>
+    private DateTimeOffset? _unusedSince;
+    private TimeSpan? _totalSleep;
+    private DateTimeOffset _wakeCheckedAt;
 
     public PcSupervisor(
         SettingsStore settings,
@@ -39,8 +45,10 @@ public sealed class PcSupervisor : BackgroundService
         IPowerControl power,
         IUserActivity activity,
         TimeProvider time,
-        ILogger<PcSupervisor> log)
+        ILogger<PcSupervisor> log,
+        DownloadMonitor? downloads = null)
     {
+        _downloads = downloads;
         _settings = settings;
         Stream = stream;
         Watchdog = watchdog;
@@ -50,7 +58,8 @@ public sealed class PcSupervisor : BackgroundService
         _activity = activity;
         _time = time;
         _log = log;
-        StartedAt = time.GetUtcNow();
+        StartedAt = _wakeCheckedAt = time.GetUtcNow();
+        _totalSleep = power.TotalSleep;
         IdleSleep = new IdleSleepState(IdleSleepDecision.None, null);
     }
 
@@ -89,12 +98,12 @@ public sealed class PcSupervisor : BackgroundService
     public event Action<IdleSleepCanceller>? IdleSleepCancelled;
 
     /// <summary>
-    /// Cancels the idle sleep that follows the last stream, including one in its last two seconds. The next stream
+    /// Cancels the idle sleep that follows the last stream or an unused wake, including one in its last two seconds. The next stream
     /// arms it again. Returns false when no idle sleep was coming. Sleep asked for by a person is never cancelled here.
     /// </summary>
     public bool CancelIdleSleep(IdleSleepCanceller by = IdleSleepCanceller.Pc)
     {
-        var armed = IdleSleep.SleepAt is not null || Stream.Snapshot.LastEndedAt is not null;
+        var armed = IdleSleep.SleepAt is not null || Stream.Snapshot.LastEndedAt is not null || _unusedSince is not null;
         lock (_gate)
         {
             if (_pendingReason == SleepReason.Idle)
@@ -106,6 +115,7 @@ public sealed class PcSupervisor : BackgroundService
             }
         }
         Stream.ClearLastEnded();
+        _unusedSince = null;
         IdleSleep = new IdleSleepState(IdleSleepDecision.None, null);
         _warnedFor = null;
         if (!armed) return false;
@@ -116,6 +126,35 @@ public sealed class PcSupervisor : BackgroundService
 
     /// <summary>Call when Windows reports it resumed from sleep.</summary>
     public void NoteResume()
+    {
+        // Windows may only report a network wake once someone touches the PC, so the sleep clock decides when it can.
+        if (_power.TotalSleep is null) Resumed();
+        else CheckWake();
+    }
+
+    /// <summary>Notices that the PC slept since the last check, however it woke.</summary>
+    private void CheckWake()
+    {
+        TimeSpan slept;
+        DateTimeOffset wokeAt;
+        lock (_gate)
+        {
+            if (_power.TotalSleep is not { } total) return;
+            var now = _time.GetUtcNow();
+            slept = total - (_totalSleep ?? total);
+            // The earliest moment it can have woken: input after it means someone is at the PC.
+            var awake = now - _wakeCheckedAt - slept;
+            wokeAt = now - (awake > TimeSpan.Zero ? awake : TimeSpan.Zero);
+            _totalSleep = total;
+            _wakeCheckedAt = now;
+            if (slept < ShortestSleep) return;
+            _unusedSince = wokeAt;
+        }
+        _log.LogInformation("The PC woke after {Minutes:0.#} minutes asleep", slept.TotalMinutes);
+        Resumed();
+    }
+
+    private void Resumed()
     {
         lock (_gate)
         {
@@ -139,6 +178,7 @@ public sealed class PcSupervisor : BackgroundService
         }
         // A stream that ended before this sleep must not trigger idle sleep again after wake.
         Stream.ClearLastEnded();
+        _unusedSince = null;
         Sleeping?.Invoke(reason);
         try
         {
@@ -174,6 +214,9 @@ public sealed class PcSupervisor : BackgroundService
     public async Task TickAsync(CancellationToken cancellationToken)
     {
         var settings = _settings.Current;
+        CheckWake();
+        if (Stream.CatchUp()) _log.LogWarning("Apollo closed or restarted without ending its stream; the stream counts as ended");
+        _downloads?.Check();
         await CheckApolloAsync(settings, cancellationToken);
         CheckIdleSleep(settings);
     }
@@ -214,7 +257,11 @@ public sealed class PcSupervisor : BackgroundService
 
     private void CheckIdleSleep(PcSettings settings)
     {
-        var state = IdleSleepPolicy.Evaluate(settings.AutoSleep, Stream.Snapshot, _activity.IdleTime, _time.GetUtcNow());
+        var stream = Stream.Snapshot;
+        var now = _time.GetUtcNow();
+        var idle = _activity.IdleTime;
+        if (_unusedSince is { } woke && (stream.Active || stream.LastEndedAt is not null || now - idle > woke)) _unusedSince = null;
+        var state = IdleSleepPolicy.Evaluate(settings.AutoSleep, stream, idle, now, _unusedSince, _downloads?.LastSeen);
         IdleSleep = state;
         switch (state.Decision)
         {

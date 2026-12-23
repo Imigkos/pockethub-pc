@@ -5,7 +5,7 @@ A small Windows app that pairs with **PocketHub Stream** on the handheld. It:
 - puts the PC to sleep when the handheld (or UpSnap's Sleep button) asks, and answers before it sleeps,
 - reports PC status: Apollo ready or not, and which game is being streamed,
 - restarts Apollo when it stops answering,
-- sleeps the PC when a stream has ended and nobody has used the PC for a while.
+- sleeps the PC when a stream has ended, or it was woken and never used, and nobody has used the PC for a while.
 
 It is a normal Windows app with one window. Minimizing or closing the window sends it to the notification area (bottom right), where it keeps running; right-click the tray icon to quit. When it starts with Windows it opens straight into the tray. Waking the PC stays with UpSnap's Wake-on-LAN, because a sleeping PC can't answer.
 
@@ -45,7 +45,13 @@ The tray icon: left-click opens the window; right-click for Open, Sleep now and 
 
 ### Idle sleep
 
-Idle sleep only follows a stream: after Apollo reports the stream paused or stopped, the PC sleeps once both the stream has been over and the keyboard, mouse and controllers have been idle for the chosen time. A PC you use at the desk, without streaming, is never put to sleep. You get a notification a minute before; clicking it keeps the PC awake until after the next stream.
+Idle sleep follows a stream: after Apollo reports the stream paused or stopped, the PC sleeps once both the stream has been over and the keyboard, mouse and controllers have been idle for the chosen time. It also follows a wake nobody used: if the PC wakes and there is no stream and no input at all, it sleeps again after the same time. A PC you use at the desk, without streaming, is never put to sleep. You get a notification a minute before; clicking it keeps the PC awake until after the next stream.
+
+Idle sleep waits while a download runs, whichever store or program fetches it: data arriving at 4 Mbps or more, until it has been quiet for 5 minutes. Sleep that you ask for never waits.
+
+### Remembering the stream
+
+The running game is kept in `stream-state.json`, so restarting or updating PocketHub PC mid-game doesn't lose it. Events Apollo sends while the app is closed wait in `missed-apollo-events.jsonl` and are applied when it is back. If the Apollo process that ran the stream is gone (it crashed or was restarted), the stream counts as ended within 20 seconds.
 
 ### Apollo watchdog
 
@@ -91,7 +97,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
     "client": "Pocket Max",
     "since": "2026-12-15T09:12:03+00:00"
   },
-  "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null },
+  "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null, "waitingFor": null },
   "library": { "revision": "3f9c0a1b2c3d4e5f", "games": 214, "problem": null },
   "launch": { "state": "ready", "uuid": "<Apollo app UUID>", "name": "Hades", "message": null, "since": "2026-12-15T09:11:40+00:00" },
   "gameProcess": { "name": "Hades", "pid": 18244, "responding": true }
@@ -102,7 +108,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 - `apollo.service`: `missing`, `stopped`, `starting`, `running`, `stopping`, `other`.
 - `apollo.watchdog.health`: `ok`, `waiting`, `recovering`, `gave_up`, `missing`, `disabled`.
 - `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit.
-- `autoSleep.sleepAt` is set while idle sleep is counting down.
+- `autoSleep.sleepAt` is set while idle sleep is counting down. `autoSleep.waitingFor` is `download` while a download holds it off, else null.
 - `library.revision` changes whenever `/v1/library` would answer differently.
 
 ### Library
@@ -172,6 +178,7 @@ Each release carries the zip, `PocketHubPc.exe` and `release.json` (`schemaVersi
 ## Files
 
 - Settings: `%LOCALAPPDATA%\PocketHub\PC\settings.json` (handheld tokens are stored as SHA-256 hashes only).
+- Stream memory: `stream-state.json` and `missed-apollo-events.jsonl` in the same folder.
 - Log: `%LOCALAPPDATA%\PocketHub\PC\pockethub-pc.log`.
 
 ## Building

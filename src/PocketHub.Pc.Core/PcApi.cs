@@ -21,7 +21,10 @@ public sealed record PcPlatform(
     TimeProvider Time,
     IApolloFiles? Files = null,
     IApolloControl? ApolloControl = null,
-    IGameProcesses? GameProcesses = null);
+    IGameProcesses? GameProcesses = null,
+    IApolloProcesses? ApolloProcesses = null,
+    StreamStateFile? StreamState = null,
+    Func<IReadOnlyDictionary<string, long>>? ReceivedBytes = null);
 
 public static class PcApi
 {
@@ -74,7 +77,8 @@ public static class PcApi
         builder.Services.AddSingleton(platform.Apollo);
         builder.Services.AddSingleton(platform.Power);
         builder.Services.AddSingleton(platform.Activity);
-        builder.Services.AddSingleton<StreamTracker>();
+        builder.Services.AddSingleton(new StreamTracker(platform.Time, platform.ApolloProcesses, platform.StreamState));
+        if (platform.ReceivedBytes is { } received) builder.Services.AddSingleton(new DownloadMonitor(platform.Time, received));
         builder.Services.AddSingleton<ApolloWatchdog>();
         builder.Services.AddSingleton<PcSupervisor>();
         builder.Services.AddSingleton(sp => new AppLibrary(platform.Files, platform.Time, sp.GetRequiredService<ILogger<AppLibrary>>()));
@@ -93,6 +97,8 @@ public static class PcApi
         var app = builder.Build();
         // Created now so it hears every stream and library change from the start.
         app.Services.GetRequiredService<EventHub>();
+        // Before the first answer: the stream may have ended while this app was restarting.
+        app.Services.GetRequiredService<StreamTracker>().CatchUp();
 
         // Private networks only, on every port. Each port serves only its own routes.
         app.Use(async (context, next) =>
