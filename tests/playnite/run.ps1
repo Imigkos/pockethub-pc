@@ -44,7 +44,8 @@ if (!(Test-Path $playnite)) { Get-ChildItem C:\Playnite -ErrorAction SilentlyCon
 # Playnite registers its links when it runs; here the test does, so PocketHub can find it before the first run.
 New-Item -Force 'HKCU:\Software\Classes\Playnite\shell\open\command' -Value "`"$playnite`" --uridata `"%1`"" | Out-Null
 New-Item -ItemType Directory -Force "$data\Extensions\PocketHub_PC" | Out-Null
-Set-Content "$data\config.json" '{ "FirstTimeWizardComplete": true }'
+# A database path is what makes Playnite skip its first-run wizard.
+@{ DatabasePath = "$data\library"; FirstTimeWizardComplete = $true } | ConvertTo-Json | Set-Content "$data\config.json"
 Copy-Item -Recurse "$PSScriptRoot\testgame" "$data\Extensions\PocketHub_Test"
 # An older add-on is there: PocketHub PC must bring it up to date by itself.
 Set-Content "$data\Extensions\PocketHub_PC\extension.yaml" "Id: PocketHub_PC`nVersion: 0.1"
