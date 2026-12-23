@@ -10,7 +10,7 @@ public sealed record LibraryEvent(string Revision, int Games);
 
 /// <summary>
 /// Fans PC events out to the handhelds listening on GET /v1/events: "stream" when Apollo starts, pauses,
-/// resumes or stops a game, "library" when Apollo's app list changes. A listener that falls behind loses its
+/// resumes or stops a game or Playnite sees it end, "library" when Apollo's app list or Playnite's facts change. A listener that falls behind loses its
 /// oldest events rather than holding up the others.
 /// </summary>
 public sealed class EventHub
@@ -21,9 +21,10 @@ public sealed class EventHub
     private readonly object _gate = new();
     private readonly List<Channel<PcEvent>> _listeners = new();
 
-    public EventHub(StreamTracker stream, AppLibrary library)
+    public EventHub(StreamTracker stream, AppLibrary library, GameControl games)
     {
-        stream.Changed += s => Publish(new PcEvent("stream", new StatusStream(s.Active, s.Game, s.Client, s.Since)));
+        stream.Changed += s => Publish(new PcEvent("stream", StatusStream.Of(s, games)));
+        games.GameEndedChanged += () => Publish(new PcEvent("stream", StatusStream.Of(stream.Snapshot, games)));
         library.Changed += l => Publish(new PcEvent("library", new LibraryEvent(l.Revision, l.Games.Count)));
     }
 

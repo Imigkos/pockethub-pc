@@ -37,6 +37,9 @@ public interface IGameProcesses
     /// <summary>The process that owns the foreground window in the user's session, or null.</summary>
     GameProcess? Foreground();
 
+    /// <summary>The process with this id, or null when there is none.</summary>
+    GameProcess? Find(int pid);
+
     /// <summary>True while the same process (id and start time) still runs.</summary>
     bool IsAlive(GameProcess process);
 

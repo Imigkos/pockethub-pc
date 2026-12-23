@@ -39,7 +39,10 @@ internal sealed class FakeProcesses : IGameProcesses
     public List<GameProcess> Killed { get; } = [];
     public bool KillWorks { get; set; } = true;
 
+    public List<GameProcess> All { get; } = [];
+
     public GameProcess? Foreground() => Front;
+    public GameProcess? Find(int pid) => All.FirstOrDefault(p => p.Pid == pid);
     public bool IsAlive(GameProcess process) => Alive.Contains(process.Pid);
     public bool IsResponding(GameProcess process) => !Hung.Contains(process.Pid);
 

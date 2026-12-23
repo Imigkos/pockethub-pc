@@ -124,6 +124,28 @@ jobs:
             artifacts/PocketHubPc.exe
             artifacts/release.json
 
+  # The add-on inside a real Playnite. Its own job: a Playnite download that fails doesn't hold up a release.
+  playnite:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PocketHubPc-0.1.${{ github.run_number }}
+          path: app
+      - name: Play a game in Playnite
+        shell: pwsh
+        run: ./tests/playnite/run.ps1 -PocketHub "$PWD/app/PocketHubPc.exe" -Screenshots "$PWD/screenshots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playnite-screenshots
+          path: screenshots/
+
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
     needs: build

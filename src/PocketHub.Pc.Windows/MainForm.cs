@@ -31,6 +31,9 @@ internal sealed class MainForm : Form
     private readonly Label _apolloLogin = Theme.Text();
     private readonly PillButton _apolloLoginButton = new("Apollo web login");
     private readonly PillButton _connectApollo = new("Connect to Apollo", primary: true);
+    private readonly StatusDot _playniteDot = new();
+    private readonly Label _playnite = Theme.Text();
+    private readonly PillButton _addToPlaynite = new("Add to Playnite", primary: true);
     private readonly Toggle _sol = new("Answer UpSnap's Sleep button (replaces SOL)");
     private readonly Label _solDetails = Theme.Text(font: Theme.Small, color: Theme.Muted);
     private readonly PillButton _copyPassword = new("Copy password");
@@ -98,6 +101,7 @@ internal sealed class MainForm : Form
         var right = Column();
         right.BackColor = Theme.Background;
         right.Controls.Add(new Card("Apollo", ApolloContent()));
+        right.Controls.Add(new Card("Playnite", PlayniteContent()));
         // Only while updates aren't set up or are being changed; otherwise the footer carries their one line.
         right.Controls.Add(_updatesCard = new Card("Updates", UpdateContent()));
         _columns = [left, right];
@@ -244,6 +248,42 @@ internal sealed class MainForm : Form
         _sol.CheckedChanged += (_, _) => Change(() => ShowError(_app.SetSolCompat(_sol.Checked)));
         _copyPassword.Click += (_, _) => Clipboard.SetText(_app.Settings.Current.SolCompat.Password);
         return content;
+    }
+
+    private Control PlayniteContent()
+    {
+        var content = Column();
+        content.Controls.Add(StatusRow(_playniteDot, _playnite, _addToPlaynite));
+        _addToPlaynite.Click += (_, _) =>
+        {
+            if (ShowError(_app.AddToPlaynite())) return;
+            RefreshPlaynite();
+            MessageBox.Show(this, "PocketHub was added to Playnite.\n\nIf Playnite is open, close it fully and start it again to load the add-on.",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        };
+        return content;
+    }
+
+    private void RefreshPlaynite()
+    {
+        var state = _app.PlayniteAddonState();
+        _playnite.Text = state switch
+        {
+            AppController.PlayniteState.Connected => _app.Playnite!.Running.FirstOrDefault() is { } game
+                ? $"{game.Name} is running, says Playnite."
+                : $"Playnite reports games as they start and stop, and the playtime of {_app.Playnite.Games} games.",
+            AppController.PlayniteState.Closed => $"Playnite is closed. The handheld shows what it last said about {_app.Playnite!.Games} games.",
+            AppController.PlayniteState.WaitingForPlaynite => "Added. Start Playnite, or restart it if it's open, to connect.",
+            AppController.PlayniteState.NotAdded => "Add PocketHub to Playnite so the handheld shows installed games, total playtime and genres.",
+            _ => "Playnite wasn't found on this PC.",
+        };
+        _playniteDot.DotColor = state switch
+        {
+            AppController.PlayniteState.Connected => Theme.Secondary,
+            AppController.PlayniteState.WaitingForPlaynite => Theme.Warning,
+            _ => Theme.Raised,
+        };
+        _addToPlaynite.Visible = state == AppController.PlayniteState.NotAdded;
     }
 
     private Control ApolloContent()
@@ -559,6 +599,7 @@ internal sealed class MainForm : Form
         _keepAwake.Visible = sleepAt is not null;
         _sleepNow.Visible = _app.Supervisor is not null;
         RefreshArt(stream);
+        RefreshPlaynite();
 
         var elevated = WindowsSetup.IsElevated;
         _admin.Text = elevated ? "Running as administrator." : "Not running as administrator, so Apollo can't be restarted.";

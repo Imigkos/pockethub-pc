@@ -146,10 +146,14 @@ internal sealed class WindowsGameProcesses : IGameProcesses
         var window = Native.GetForegroundWindow();
         if (window == IntPtr.Zero) return null;
         Native.GetWindowThreadProcessId(window, out var pid);
-        if (pid == 0) return null;
+        return pid == 0 ? null : Find((int)pid);
+    }
+
+    public GameProcess? Find(int pid)
+    {
         try
         {
-            using var process = Process.GetProcessById((int)pid);
+            using var process = Process.GetProcessById(pid);
             return Describe(process);
         }
         catch (ArgumentException)

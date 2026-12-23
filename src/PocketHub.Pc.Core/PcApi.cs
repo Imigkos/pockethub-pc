@@ -25,6 +25,8 @@ public sealed record PcPlatform(
 
 public static class PcApi
 {
+    /// <summary>Where the Playnite library is kept, next to settings.json.</summary>
+    public const string PlayniteFile = "playnite-library.json";
     public const string HookHeader = "X-PocketHub-Hook";
     /// <summary>A comment line on /v1/events this often keeps NAT and Wi-Fi power saving from dropping the connection.</summary>
     public static readonly TimeSpan EventPingInterval = TimeSpan.FromSeconds(20);
@@ -77,11 +79,14 @@ public static class PcApi
         builder.Services.AddSingleton<StreamTracker>();
         builder.Services.AddSingleton<ApolloWatchdog>();
         builder.Services.AddSingleton<PcSupervisor>();
-        builder.Services.AddSingleton(sp => new AppLibrary(platform.Files, platform.Time, sp.GetRequiredService<ILogger<AppLibrary>>()));
+        builder.Services.AddSingleton(sp => new AppLibrary(platform.Files, platform.Time, sp.GetRequiredService<ILogger<AppLibrary>>(), sp.GetRequiredService<PlayniteStore>()));
+        builder.Services.AddSingleton(sp => new PlayniteStore(
+            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(settings.Path))!, PlayniteFile), platform.Time,
+            sp.GetRequiredService<ILogger<PlayniteStore>>(), platform.GameProcesses));
         builder.Services.AddSingleton<EventHub>();
         builder.Services.AddSingleton(sp => new GameControl(
             sp.GetRequiredService<StreamTracker>(), platform.Time, sp.GetRequiredService<ILogger<GameControl>>(),
-            platform.ApolloControl, platform.GameProcesses));
+            platform.ApolloControl, platform.GameProcesses, sp.GetRequiredService<PlayniteStore>(), sp.GetRequiredService<AppLibrary>()));
         // Tests drive the checks by hand through PcSupervisor.TickAsync, AppLibrary.RefreshAsync and GameControl.Tick instead of the timers.
         if (runChecks)
         {
@@ -147,8 +152,8 @@ public static class PcApi
             return Results.NoContent();
         });
 
-        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, GameControl games) =>
-            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current, games)));
+        app.MapGet("/v1/status", (HttpContext context, Pairing pairing, PcSupervisor supervisor, IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, GameControl games, PlayniteStore playnite) =>
+            Authorized(context, pairing) ?? Results.Json(StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current, games, playnite)));
 
         // The PC game library: Apollo's app list, which Playnite's Apollo sync fills. ETag is the revision.
         app.MapGet("/v1/library", async (HttpContext context, Pairing pairing, AppLibrary library) =>
@@ -175,7 +180,7 @@ public static class PcApi
 
         // Server-sent events: "hello" with the full status first, then "stream" and "library" as they happen.
         app.MapGet("/v1/events", async (HttpContext context, Pairing pairing, EventHub hub, PcSupervisor supervisor,
-            IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, GameControl games, IHostApplicationLifetime lifetime) =>
+            IUserActivity activity, SettingsStore settings, TimeProvider time, AppLibrary library, GameControl games, PlayniteStore playnite, IHostApplicationLifetime lifetime) =>
         {
             if (Authorized(context, pairing) is { } denied)
             {
@@ -204,7 +209,7 @@ public static class PcApi
 
             try
             {
-                var hello = StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current, games);
+                var hello = StatusResponse.Build(supervisor, activity, settings.Current, time.GetUtcNow(), library.Current, games, playnite);
                 await Send($"retry: 5000\n{Frame(new PcEvent("hello", hello))}");
                 while (!stop.IsCancellationRequested)
                 {
@@ -297,9 +302,7 @@ public static class PcApi
         // Sent by the hook command Apollo runs on stream start, pause, resume and stop.
         app.MapPost("/local/apollo-event", (HttpContext context, ApolloHookEvent? body, SettingsStore settings, PcSupervisor supervisor) =>
         {
-            var secret = context.Request.Headers[HookHeader].ToString();
-            if (secret.Length == 0 || !Secrets.FixedTimeEquals(secret, settings.Current.HookSecret))
-                return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            if (!FromThisUser(context, settings)) return Results.StatusCode(StatusCodes.Status401Unauthorized);
             if (body is null || !StreamTracker.TryParseEvent(body.Event, out var ev))
                 return Error(StatusCodes.Status400BadRequest, "bad_event", "Unknown event.");
 
@@ -309,6 +312,41 @@ public static class PcApi
             supervisor.Stream.Apply(ev, game, Blank(body.Client));
             return Results.NoContent();
         });
+
+        // Sent by the Playnite add-on: what runs, starts and installs. The answer asks for the library when it is news.
+        app.MapPost("/local/playnite/activity", (HttpContext context, PlayniteActivity? body, SettingsStore settings, PlayniteStore playnite) =>
+        {
+            if (!FromThisUser(context, settings)) return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            if (body is null) return Error(StatusCodes.Status400BadRequest, "bad_request", "No report.");
+            return Results.Json(new PlayniteActivityReply { SendLibrary = playnite.Apply(body) });
+        });
+
+        app.MapPost("/local/playnite/library", async (HttpContext context, SettingsStore settings, PlayniteStore playnite) =>
+        {
+            if (!FromThisUser(context, settings)) return Results.StatusCode(StatusCodes.Status401Unauthorized);
+            // Thousands of games don't fit the limit every other route has.
+            if (context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+                limit.MaxRequestBodySize = PlayniteStore.MaxLibraryBytes;
+            PlayniteLibrary? body;
+            try
+            {
+                body = await context.Request.ReadFromJsonAsync<PlayniteLibrary>(context.RequestAborted);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                body = null;
+            }
+            if (body?.Games is null) return Error(StatusCodes.Status400BadRequest, "bad_request", "No library.");
+            playnite.Apply(body);
+            return Results.NoContent();
+        });
+    }
+
+    /// <summary>True when the caller could read this Windows user's settings, where the shared secret is.</summary>
+    private static bool FromThisUser(HttpContext context, SettingsStore settings)
+    {
+        var secret = context.Request.Headers[HookHeader].ToString();
+        return secret.Length > 0 && Secrets.FixedTimeEquals(secret, settings.Current.HookSecret);
     }
 
     private static IResult? Authorized(HttpContext context, Pairing pairing)

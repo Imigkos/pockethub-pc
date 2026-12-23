@@ -37,6 +37,7 @@ internal sealed class AppController : IDisposable
         Log.Info($"Started {PcApi.Version}, elevated={WindowsSetup.IsElevated}, path={WindowsSetup.ExePath}");
         SelfUpdate.CleanUp();
         StartHost();
+        UpdatePlayniteAddon();
         // First check a minute after start, then twice a day. Costs one small request when idle.
         _updateTimer = new System.Threading.Timer(_ => OnUi(() => _ = CheckForUpdateAsync(quiet: true)), null, TimeSpan.FromMinutes(1), UpdateCheckInterval);
     }
@@ -189,6 +190,7 @@ internal sealed class AppController : IDisposable
     public WindowsApolloService Apollo { get; }
     public ApolloWebClient ApolloWeb { get; }
     public PcSupervisor? Supervisor { get; private set; }
+    public PlayniteStore? Playnite { get; private set; }
     /// <summary>The game library the handhelds browse, for the window's box art. Null while the host isn't running.</summary>
     public AppLibrary? Library { get; private set; }
     public string? HostError { get; private set; }
@@ -229,6 +231,42 @@ internal sealed class AppController : IDisposable
     public void ForgetApolloLogin() =>
         Settings.Update(s => s with { Apollo = s.Apollo with { WebUser = "", WebPasswordProtected = "" } });
 
+    // ---------- Playnite add-on ----------
+
+    public enum PlayniteState { NoPlaynite, NotAdded, WaitingForPlaynite, Closed, Connected }
+
+    public PlayniteState PlayniteAddonState()
+    {
+        if (Playnite?.Connected == true) return PlayniteState.Connected;
+        if (PlayniteSetup.ExtensionsFolder() is not { } folder) return PlayniteState.NoPlaynite;
+        if (PlayniteAddon.InstalledVersion(folder) is null) return PlayniteState.NotAdded;
+        return Playnite?.Games > 0 ? PlayniteState.Closed : PlayniteState.WaitingForPlaynite;
+    }
+
+    /// <summary>Copies the add-on into Playnite, which loads it when it next starts. Returns an error or null.</summary>
+    public string? AddToPlaynite()
+    {
+        if (PlayniteSetup.ExtensionsFolder() is not { } folder) return "Couldn't find Playnite on this PC. Start Playnite once, then try again.";
+        try
+        {
+            PlayniteAddon.Install(folder, PlayniteSetup.Files());
+            Log.Info($"Playnite: put add-on {PlayniteSetup.CarriedVersion} in {folder}");
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Write("error", "playnite", e.ToString());
+            return $"Couldn't add PocketHub to Playnite: {e.Message}";
+        }
+    }
+
+    /// <summary>Once added, the add-on follows this program's version. Playnite picks it up when it next starts.</summary>
+    private void UpdatePlayniteAddon()
+    {
+        if (PlayniteSetup.ExtensionsFolder() is { } folder && PlayniteAddon.InstalledVersion(folder) is { } installed
+            && installed != PlayniteSetup.CarriedVersion) AddToPlaynite();
+    }
+
     // ---------- HTTP host ----------
 
     private void StartHost()
@@ -268,6 +306,7 @@ internal sealed class AppController : IDisposable
             };
             Supervisor = supervisor;
             Library = host.Services.GetRequiredService<AppLibrary>();
+            Playnite = host.Services.GetRequiredService<PlayniteStore>();
         }
         catch (Exception e)
         {
@@ -275,6 +314,7 @@ internal sealed class AppController : IDisposable
             _host = null;
             Supervisor = null;
             Library = null;
+            Playnite = null;
             var ports = settings.SolCompat.Enabled ? $"{settings.Port} or {settings.SolCompat.Port}" : settings.Port.ToString();
             HostError = $"Can't listen on port {ports}. If SOL (sol.exe) still runs, close it, then restart PocketHub PC.";
             Notify?.Invoke("PocketHub PC can't listen", HostError, false);
@@ -287,6 +327,7 @@ internal sealed class AppController : IDisposable
         _host = null;
         Supervisor = null;
         Library = null;
+        Playnite = null;
         if (host is null) return;
         var watch = Stopwatch.StartNew();
         try

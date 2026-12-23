@@ -1,0 +1,6 @@
+Id: PocketHub_Test
+Name: PocketHub test
+Author: PocketHub
+Version: 1.0
+Module: test.psm1
+Type: Script
