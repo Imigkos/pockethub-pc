@@ -50,7 +50,7 @@ internal sealed class FileLoggerProvider : ILoggerProvider
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) =>
-            logLevel >= (category is "PcSupervisor" ? LogLevel.Information : LogLevel.Warning);
+            logLevel >= (category is "PcSupervisor" or "PlayniteStore" ? LogLevel.Information : LogLevel.Warning);
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {

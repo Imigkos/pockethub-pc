@@ -264,6 +264,8 @@ internal sealed class MainForm : Form
         return content;
     }
 
+    private static string GameCount(int games) => games == 1 ? "1 game" : $"{games} games";
+
     private void RefreshPlaynite()
     {
         var state = _app.PlayniteAddonState();
@@ -271,8 +273,8 @@ internal sealed class MainForm : Form
         {
             AppController.PlayniteState.Connected => _app.Playnite!.Running.FirstOrDefault() is { } game
                 ? $"{game.Name} is running, says Playnite."
-                : $"Playnite reports games as they start and stop, and the playtime of {_app.Playnite.Games} games.",
-            AppController.PlayniteState.Closed => $"Playnite is closed. The handheld shows what it last said about {_app.Playnite!.Games} games.",
+                : $"Playnite reports games as they start and stop, and the playtime of {GameCount(_app.Playnite.Games)}.",
+            AppController.PlayniteState.Closed => $"Playnite is closed. The handheld shows what it last said about {GameCount(_app.Playnite!.Games)}.",
             AppController.PlayniteState.WaitingForPlaynite => "Added. Start Playnite, or restart it if it's open, to connect.",
             AppController.PlayniteState.NotAdded => "Add PocketHub to Playnite so the handheld shows installed games, total playtime and genres.",
             _ => "Playnite wasn't found on this PC.",
