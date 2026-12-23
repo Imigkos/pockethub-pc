@@ -12,7 +12,10 @@ using Microsoft.Extensions.Logging;
 
 namespace PocketHub.Pc;
 
-/// <summary>Everything the HTTP host needs from the platform.</summary>
+/// <summary>
+/// Everything the HTTP host needs from the platform. HandOver is set only in the copy that runs before anyone signed in
+/// to Windows: it is called when the tray app wants to take over.
+/// </summary>
 public sealed record PcPlatform(
     IApolloProbe Probe,
     IApolloService Apollo,
@@ -22,7 +25,8 @@ public sealed record PcPlatform(
     IApolloFiles? Files = null,
     IApolloControl? ApolloControl = null,
     IGameProcesses? GameProcesses = null,
-    ITailscale? Tailscale = null);
+    ITailscale? Tailscale = null,
+    Action? HandOver = null);
 
 public static class PcApi
 {
@@ -88,7 +92,8 @@ public static class PcApi
         builder.Services.AddSingleton<EventHub>();
         builder.Services.AddSingleton(sp => new GameControl(
             sp.GetRequiredService<StreamTracker>(), platform.Time, sp.GetRequiredService<ILogger<GameControl>>(),
-            platform.ApolloControl, platform.GameProcesses, sp.GetRequiredService<PlayniteStore>(), sp.GetRequiredService<AppLibrary>()));
+            platform.ApolloControl, platform.GameProcesses, sp.GetRequiredService<PlayniteStore>(), sp.GetRequiredService<AppLibrary>(),
+            signedIn: platform.HandOver is null));
         // Tests drive the checks by hand through PcSupervisor.TickAsync, AppLibrary.RefreshAsync and GameControl.Tick instead of the timers.
         if (runChecks)
         {
@@ -128,6 +133,20 @@ public static class PcApi
 
         MapRoutes(app);
         ConnectionCheck.Map(app);
+        if (platform.HandOver is { } handOver)
+        {
+            app.MapPost(HandOver.Route, (HttpContext context, SettingsStore store) =>
+            {
+                if (!FromThisUser(context, store)) return Results.StatusCode(StatusCodes.Status401Unauthorized);
+                // After the answer is out, so stopping the server can't cut it off.
+                context.Response.OnCompleted(() =>
+                {
+                    handOver();
+                    return Task.CompletedTask;
+                });
+                return Results.StatusCode(StatusCodes.Status202Accepted);
+            });
+        }
         return app;
     }
 
@@ -253,6 +272,7 @@ public static class PcApi
                 LaunchOutcome.Started => Results.Json(new { accepted = true, state = LaunchPhase.Starting }, statusCode: StatusCodes.Status202Accepted),
                 LaunchOutcome.AlreadyRunning => Results.Json(new { accepted = true, state = LaunchPhase.Ready, alreadyRunning = true }),
                 LaunchOutcome.OtherGameRunning => Results.Json(new { error = "game_running", message = result.Message, running = result.Running }, statusCode: StatusCodes.Status409Conflict),
+                LaunchOutcome.SignInNeeded => Error(StatusCodes.Status409Conflict, "sign_in_needed", result.Message ?? "Sign in to Windows on the PC first."),
                 LaunchOutcome.ApolloLoginMissing => Error(StatusCodes.Status409Conflict, "apollo_login_missing", result.Message ?? "Save Apollo's web login in PocketHub PC first."),
                 LaunchOutcome.ApolloLoginRejected => Error(StatusCodes.Status409Conflict, "apollo_login_rejected", result.Message ?? "Apollo refused the saved web login."),
                 LaunchOutcome.ApolloUnreachable => Error(StatusCodes.Status503ServiceUnavailable, "apollo_unreachable", result.Message ?? "Apollo isn't answering."),

@@ -32,7 +32,8 @@ public sealed record StatusResponse(
             new StatusPower(
                 supervisor.SleepPending ? "sleeping" : "awake",
                 (long)(now - supervisor.StartedAt).TotalSeconds,
-                (long)activity.IdleTime.TotalSeconds),
+                (long)activity.IdleTime.TotalSeconds,
+                games?.SignedIn ?? true),
             new StatusApollo(
                 watchdog.ApolloReady,
                 watchdog.Service,
@@ -48,7 +49,8 @@ public sealed record StatusResponse(
     }
 }
 
-public sealed record StatusPower(string State, long AppUptimeSec, long UserIdleSec);
+/// <summary>SignedIn is false after a boot until someone signs in to Windows and the tray app takes over.</summary>
+public sealed record StatusPower(string State, long AppUptimeSec, long UserIdleSec, bool SignedIn = true);
 
 public sealed record StatusApollo(bool Ready, ServiceState Service, string? Version, string? HostId, StatusWatchdog Watchdog);
 

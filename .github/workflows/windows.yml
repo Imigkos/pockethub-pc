@@ -91,6 +91,47 @@ jobs:
           if ($app.HasExited) { throw "PocketHub PC exited on start (code $($app.ExitCode))" }
           Stop-Process -Id $app.Id -Force
 
+      - name: Run before sign-in and hand over to the tray app
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path artifacts/PocketHubPc/PocketHubPc.exe).Path
+          $log = "$env:LOCALAPPDATA/PocketHub/PC/pockethub-pc.log"
+          $task = 'PocketHub PC before sign-in'
+          function Fail($why) { Get-Content $log -Tail 40; schtasks /Query /TN $task /V /FO LIST; throw $why }
+          function Copies { @(Get-Process PocketHubPc -ErrorAction SilentlyContinue) }
+          function Wait-Until($what, $test) {
+            foreach ($i in 1..60) { if (& $test) { return }; Start-Sleep -Milliseconds 500 }
+            Fail "Timed out: $what"
+          }
+          $setup = Start-Process $exe -ArgumentList '--setup','47880','0' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { Fail "setup exited $($setup.ExitCode)" }
+          schtasks /Query /TN $task /XML
+          if ($LASTEXITCODE -ne 0) { Fail 'the boot task is missing' }
+
+          # The runner is signed in, but the task still runs in session 0, where it runs at the sign-in screen.
+          schtasks /Run /TN $task
+          Wait-Until 'the early copy answers' { try { (Invoke-RestMethod http://127.0.0.1:47880/v1/health -TimeoutSec 2).ready } catch { $false } }
+          $early = Copies
+          if ($early.Count -ne 1 -or $early[0].SessionId -ne 0) { Fail "expected one copy in session 0, got: $($early | Select-Object Id, SessionId | Out-String)" }
+
+          $tray = Start-Process $exe -ArgumentList '--minimized' -PassThru
+          Wait-Until 'the early copy quits' { $early[0].HasExited }
+          Wait-Until 'the tray app listens' { (Get-NetTCPConnection -LocalPort 47880 -State Listen -ErrorAction SilentlyContinue).OwningProcess -contains $tray.Id }
+
+          # With the tray app running, the task has nothing to do.
+          schtasks /Run /TN $task
+          Start-Sleep -Seconds 5
+          $left = Copies
+          if ($left.Count -ne 1 -or $left[0].Id -ne $tray.Id) { Fail 'the early copy did not step aside' }
+          Stop-Process -Id $tray.Id -Force
+
+          $remove = Start-Process $exe -ArgumentList '--remove-task' -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { Fail "remove exited $($remove.ExitCode)" }
+          schtasks /Query /TN $task 2>$null
+          if ($LASTEXITCODE -eq 0) { Fail 'the boot task is still there' }
+          $global:LASTEXITCODE = 0
+          Get-Content $log -Tail 20
+
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots

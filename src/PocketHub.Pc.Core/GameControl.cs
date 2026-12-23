@@ -15,7 +15,7 @@ public enum LaunchPhase
 /// <summary>The last launch the handheld asked for. Status shows it for a couple of minutes.</summary>
 public sealed record LaunchState(LaunchPhase State, string Uuid, string? Name, string? Message, DateTimeOffset Since);
 
-public enum LaunchOutcome { Started, AlreadyRunning, OtherGameRunning, NotAvailable, ApolloLoginMissing, ApolloLoginRejected, ApolloRefused, ApolloUnreachable }
+public enum LaunchOutcome { Started, AlreadyRunning, OtherGameRunning, NotAvailable, SignInNeeded, ApolloLoginMissing, ApolloLoginRejected, ApolloRefused, ApolloUnreachable }
 
 public sealed record LaunchResult(LaunchOutcome Outcome, string? Message = null, StreamGame? Running = null);
 
@@ -67,8 +67,9 @@ public sealed class GameControl : BackgroundService
     private bool _ended;
 
     public GameControl(StreamTracker stream, TimeProvider time, ILogger<GameControl> log, IApolloControl? apollo = null, IGameProcesses? processes = null,
-        PlayniteStore? playnite = null, AppLibrary? library = null)
+        PlayniteStore? playnite = null, AppLibrary? library = null, bool signedIn = true)
     {
+        SignedIn = signedIn;
         _stream = stream;
         _time = time;
         _log = log;
@@ -77,6 +78,9 @@ public sealed class GameControl : BackgroundService
         _playnite = playnite;
         _library = library;
     }
+
+    /// <summary>False while the PC is still at the Windows sign-in screen after a boot. Apollo can't start games there.</summary>
+    public bool SignedIn { get; }
 
     public bool CanLaunch => _apollo is not null;
 
@@ -136,6 +140,7 @@ public sealed class GameControl : BackgroundService
 
     public async Task<LaunchResult> LaunchAsync(string uuid, LaunchDisplay? display, bool replace, CancellationToken cancellationToken)
     {
+        if (!SignedIn) return new(LaunchOutcome.SignInNeeded, "The PC is at the Windows sign-in screen. Stream the Desktop and sign in first.");
         if (_apollo is null) return new(LaunchOutcome.NotAvailable, "This PC can't start games.");
         var running = _stream.Snapshot.Game;
         // The game was quit but Apollo still holds its app: resuming that would stream a PC without the game.
