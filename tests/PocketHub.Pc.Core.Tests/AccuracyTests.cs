@@ -120,6 +120,15 @@ public sealed class StreamMemoryTests : IDisposable
     }
 
     [Fact]
+    public void A_missed_event_without_a_known_apollo_is_dropped()
+    {
+        new StreamStateFile(_dir).AddMissed(new MissedEvent(ApolloEvent.Start, Hades, null, _time.GetUtcNow(), []));
+        var tracker = Start();
+        tracker.CatchUp();
+        Assert.False(tracker.Snapshot.Active);
+    }
+
+    [Fact]
     public void Broken_files_are_ignored()
     {
         File.WriteAllText(Path.Combine(_dir, "stream-state.json"), "{ nope");

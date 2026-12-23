@@ -52,7 +52,8 @@ public sealed class StreamStateFile
         File.Move(_missed, reading, overwrite: true);
         var events = File.ReadLines(reading)
             .Select(line => Quietly(() => JsonSerializer.Deserialize<MissedEvent>(line)))
-            .OfType<MissedEvent>().Where(e => e.Apollo is not null).OrderBy(e => e.At).ToList();
+            // Without its Apollo there would be no way to notice that the stream is over.
+            .OfType<MissedEvent>().Where(e => e.Apollo is { Count: > 0 }).OrderBy(e => e.At).ToList();
         File.Delete(reading);
         return events;
     }) ?? [];
