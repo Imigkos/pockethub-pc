@@ -7,6 +7,42 @@ namespace PocketHub.Pc.Windows;
 internal sealed class WindowsPower : IPowerControl
 {
     public void Sleep() => Native.Sleep();
+    public TimeSpan? TotalSleep => Native.TotalSleep();
+}
+
+internal sealed class WindowsApolloProcesses : IApolloProcesses
+{
+    public IReadOnlyList<ApolloProcess> Running()
+    {
+        var running = new List<ApolloProcess>();
+        foreach (var process in Process.GetProcessesByName("sunshine"))
+        {
+            using (process)
+            {
+                DateTimeOffset? started = null;
+                try
+                {
+                    started = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    // Apollo runs as the system; only the elevated app may read this. The id is enough.
+                }
+                catch (InvalidOperationException)
+                {
+                    continue; // exited in between
+                }
+                running.Add(new ApolloProcess(process.Id, started));
+            }
+        }
+        return running;
+    }
+}
+
+internal static class TailscaleProgram
+{
+    public static TailscaleCli Create() =>
+        new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe"));
 }
 
 internal sealed class WindowsUserActivity : IUserActivity

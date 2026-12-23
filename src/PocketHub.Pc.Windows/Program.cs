@@ -25,7 +25,8 @@ internal static class Program
             try
             {
                 var settings = SettingsStore.Peek(AppPaths.Settings);
-                HookClient.SendAsync(settings, args.ElementAtOrDefault(1), Environment.GetEnvironmentVariable).GetAwaiter().GetResult();
+                HookClient.SendAsync(settings, args.ElementAtOrDefault(1), Environment.GetEnvironmentVariable,
+                    missed: new StreamStateFile(AppPaths.Folder), processes: new WindowsApolloProcesses()).GetAwaiter().GetResult();
             }
             catch (Exception e)
             {

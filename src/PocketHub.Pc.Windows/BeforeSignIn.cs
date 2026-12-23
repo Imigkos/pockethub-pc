@@ -51,6 +51,10 @@ internal static class BeforeSignIn
             new UnknownActivity(),
             TimeProvider.System,
             apollo,
+            ApolloProcesses: new WindowsApolloProcesses(),
+            StreamState: new StreamStateFile(AppPaths.Folder),
+            ReceivedBytes: DownloadMonitor.SystemReceived,
+            Tailscale: TailscaleProgram.Create(),
             HandOver: () => handOver.TrySetResult());
         await using var host = PcApi.Build(settings, new Pairing(settings, TimeProvider.System), platform, IPAddress.IPv6Any,
             logging: l => l.AddProvider(new FileLoggerProvider(log)));

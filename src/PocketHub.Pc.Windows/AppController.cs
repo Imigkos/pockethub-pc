@@ -297,7 +297,10 @@ internal sealed class AppController : IDisposable
                 Apollo,
                 ApolloWeb,
                 new WindowsGameProcesses(),
-                new TailscaleCli(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe")));
+                new WindowsApolloProcesses(),
+                new StreamStateFile(AppPaths.Folder),
+                DownloadMonitor.SystemReceived,
+                TailscaleProgram.Create());
             var host = PcApi.Build(Settings, Pairing, platform, IPAddress.IPv6Any,
                 logging: l => l.AddProvider(new FileLoggerProvider(Log)));
             // Started and stopped off the UI thread. Started from it, the hosted services' awaits would come back to the
@@ -307,7 +310,7 @@ internal sealed class AppController : IDisposable
             HostError = null;
             var supervisor = host.Services.GetRequiredService<PcSupervisor>();
             supervisor.IdleSleepWarning += _ => OnUi(() => Notify?.Invoke(
-                "PC sleeps in a minute", "The stream ended and nobody is using the PC. Click here to keep it awake.", true));
+                "PC sleeps in a minute", "Nobody is using the PC. Click here to keep it awake.", true));
             supervisor.ApolloRecovered += action => OnUi(() => Notify?.Invoke("Apollo restarted",
                 action == WatchdogAction.StartService
                     ? "Apollo was stopped, so PocketHub started it again."
@@ -419,6 +422,7 @@ internal sealed class AppController : IDisposable
         var settings = Settings.Current.AutoSleep;
         if (!settings.Enabled) return "Off";
         if (Supervisor?.IdleSleep.SleepAt is { } at) return $"Sleeps at {at.LocalDateTime:t} unless someone uses the PC";
+        if (Supervisor?.IdleSleep.WaitingForDownload == true) return "after the download finishes";
         return $"{settings.IdleMinutes} idle minutes after a stream ends";
     }
 
