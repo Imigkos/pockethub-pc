@@ -26,7 +26,8 @@ Set-Content C:\testgame\game.cs 'class Game { static void Main() { System.Thread
 if ($LASTEXITCODE) { throw 'csc failed' }
 
 $release = Invoke-RestMethod https://api.github.com/repos/JosefNemec/Playnite/releases/latest -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
-$asset = $release.assets | Where-Object name -Like '*.exe' | Select-Object -First 1
+$asset = $release.assets | Where-Object name -Match '^Playnite\d+\.exe$' | Select-Object -First 1 # not the 1065to1067.exe patches
+if (!$asset) { throw "No installer in $($release.assets.name)" }
 "Playnite $($release.tag_name): $($asset.name)"
 Invoke-WebRequest $asset.browser_download_url -OutFile C:\playnite-setup.exe
 Start-Process C:\playnite-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/DIR=C:\Playnite' -Wait
