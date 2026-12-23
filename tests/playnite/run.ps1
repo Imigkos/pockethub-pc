@@ -30,7 +30,12 @@ $asset = $release.assets | Where-Object name -Match '^Playnite\d+\.exe$' | Selec
 if (!$asset) { throw "No installer in $($release.assets.name)" }
 "Playnite $($release.tag_name): $($asset.name)"
 Invoke-WebRequest $asset.browser_download_url -OutFile C:\playnite-setup.exe
-Start-Process C:\playnite-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/DIR=C:\Playnite' -Wait
+# The installer opens Playnite when it is done, so wait for the installer alone (-Wait would wait for Playnite too).
+$setup = Start-Process C:\playnite-setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/DIR=C:\Playnite' -PassThru
+if (!$setup.WaitForExit(120000)) { throw 'The Playnite installer did not finish' }
+Start-Sleep 5
+Get-Process Playnite* | Stop-Process -Force
+Start-Sleep 2
 $playnite = 'C:\Playnite\Playnite.DesktopApp.exe'
 if (!(Test-Path $playnite)) { Get-ChildItem C:\Playnite -ErrorAction SilentlyContinue; throw 'Playnite did not install' }
 # Playnite registers its links when it runs; here the test does, so PocketHub can find it before the first run.
