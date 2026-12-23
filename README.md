@@ -5,6 +5,7 @@ A small Windows app that pairs with **PocketHub Stream** on the handheld. It:
 - puts the PC to sleep when the handheld (or UpSnap's Sleep button) asks, and answers before it sleeps,
 - reports PC status: Apollo ready or not, and which game is being streamed,
 - restarts Apollo when it stops answering,
+- lets the handheld test the speed of its real link to the PC, and tells it whether Tailscale is direct or relayed,
 - sleeps the PC when a stream has ended and nobody has used the PC for a while.
 
 It is a normal Windows app with one window. Minimizing or closing the window sends it to the notification area (bottom right), where it keeps running; right-click the tray icon to quit. When it starts with Windows it opens straight into the tray. Waking the PC stays with UpSnap's Wake-on-LAN, because a sleeping PC can't answer.
@@ -66,6 +67,8 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 | `GET /v1/library` | `Bearer <token>` | The PC game library, see below. `ETag` is the revision; send it as `If-None-Match` to get `304` when nothing changed |
 | `GET /v1/library/covers/{sha256}` | `Bearer <token>` | The box art bytes (`image/png`, `image/jpeg` or `image/webp`, at most 3 MB), cacheable forever; `404` if no game has it |
 | `GET /v1/events` | `Bearer <token>` | Server-sent events, see below. `503 too_many_listeners` past 8 at once |
+| `GET /v1/speedtest?mb=16` | `Bearer <token>` | 1 to 64 MiB of filler (default 16) for the handheld to time; `400` outside that range. The same contract as the home server's bridge |
+| `GET /v1/connection` | `Bearer <token>` | How the caller reaches this PC, see below |
 | `POST /v1/games/launch` `{"uuid","width","height","fps","hdr","replace"}` | `Bearer <token>` | `202 {"accepted":true,"state":"starting"}`; `200 {…,"alreadyRunning":true}` when that game already runs; `409 game_running` (with `running`) when another game runs and `replace` isn't true; `409 apollo_login_missing` / `apollo_login_rejected`; `503 apollo_unreachable`; `502 apollo_refused` with Apollo's message |
 | `POST /v1/games/kill` | `Bearer <token>` | `200 {"killed","apolloClosed","process":{"name","pid"}}`; `409 nothing_running`; `502 kill_failed` |
 
@@ -152,6 +155,24 @@ data: {"revision":"3f9c0a1b2c3d4e5f","games":214}
 - A `: ping` comment comes every 20 seconds. If nothing arrives for about 45 seconds, reconnect. After a reconnect, `hello` brings everything up to date, so no event is lost for good.
 - `launch` is the last launch from the handheld, null when there was none in the last two minutes: `starting` until the game's window shows (or 60 s pass), then `ready`; or `failed` with Apollo's `message`.
 - `gameProcess` is the process **Force close** ends: the process behind the foreground window since the game started (never a window that was open before it, nor Windows, Playnite, Apollo or a store launcher). `responding` is false while Windows shows it as "Not responding". Null when unknown, and always for Desktop.
+
+### Connection check
+
+`GET /v1/connection` says how the handheld that asks is connected to this PC:
+
+```json
+{ "schema": 1, "path": "tailscale_relay", "client": "100.101.102.103", "relayRegion": "fra" }
+```
+
+| `path` | Meaning |
+| --- | --- |
+| `lan` | The PC sees a home network address. That includes a handheld that comes in through a Tailscale subnet router at home: Tailscale then ends at the router, and the PC can't see that part. |
+| `tailscale_direct` | Tailscale, straight between the two devices. |
+| `tailscale_peer_relay` | Tailscale, through another of your devices set up as a peer relay. |
+| `tailscale_relay` | Tailscale, through one of its relay servers (`relayRegion`). Usually slower. |
+| `tailscale_unknown` | A Tailscale address, but `tailscale status --json` on this PC didn't say how it is connected. |
+
+Tailscale starts every connection relayed and upgrades it to direct when it can, so ask right after a speed test, not before.
 
 ### One-tap launch and force close
 
