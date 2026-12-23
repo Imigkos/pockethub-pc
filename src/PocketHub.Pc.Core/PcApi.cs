@@ -21,7 +21,8 @@ public sealed record PcPlatform(
     TimeProvider Time,
     IApolloFiles? Files = null,
     IApolloControl? ApolloControl = null,
-    IGameProcesses? GameProcesses = null);
+    IGameProcesses? GameProcesses = null,
+    ITailscale? Tailscale = null);
 
 public static class PcApi
 {
@@ -71,6 +72,7 @@ public static class PcApi
         });
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton(pairing);
+        builder.Services.AddSingleton(platform);
         builder.Services.AddSingleton(platform.Time);
         builder.Services.AddSingleton(platform.Probe);
         builder.Services.AddSingleton(platform.Apollo);
@@ -125,6 +127,7 @@ public static class PcApi
         });
 
         MapRoutes(app);
+        ConnectionCheck.Map(app);
         return app;
     }
 
@@ -349,7 +352,7 @@ public static class PcApi
         return secret.Length > 0 && Secrets.FixedTimeEquals(secret, settings.Current.HookSecret);
     }
 
-    private static IResult? Authorized(HttpContext context, Pairing pairing)
+    internal static IResult? Authorized(HttpContext context, Pairing pairing)
     {
         return pairing.Authenticate(BearerToken(context)) is null
             ? Error(StatusCodes.Status401Unauthorized, "unauthorized", "Pair this handheld with the PC first.")
@@ -381,7 +384,7 @@ public static class PcApi
         return Secrets.FixedTimeEquals(decoded, expected);
     }
 
-    private static IResult Error(int status, string code, string message) =>
+    internal static IResult Error(int status, string code, string message) =>
         Results.Json(new { error = code, message }, statusCode: status);
 
     private static string? Blank(string? value)

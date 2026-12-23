@@ -283,7 +283,8 @@ internal sealed class AppController : IDisposable
                 TimeProvider.System,
                 Apollo,
                 ApolloWeb,
-                new WindowsGameProcesses());
+                new WindowsGameProcesses(),
+                new TailscaleCli(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe")));
             var host = PcApi.Build(Settings, Pairing, platform, IPAddress.IPv6Any,
                 logging: l => l.AddProvider(new FileLoggerProvider(Log)));
             // Started and stopped off the UI thread. Started from it, the hosted services' awaits would come back to the
