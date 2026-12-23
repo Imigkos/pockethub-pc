@@ -119,7 +119,7 @@ public sealed class GameControl : BackgroundService
     public event Action? GameEndedChanged;
 
     private string? PlayniteId(StreamGame? game) =>
-        _playnite is null || game?.Uuid is not { } uuid ? null : _library?.Find(uuid)?.PlayniteId;
+        _playnite is null || game?.Uuid is not { } uuid ? null : _library?.Find(uuid)?.PlayniteId ?? uuid;
 
     public bool IsResponding(GameProcess process)
     {

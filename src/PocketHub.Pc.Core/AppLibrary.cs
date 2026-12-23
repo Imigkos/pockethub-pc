@@ -104,10 +104,11 @@ public sealed class AppLibrary : BackgroundService
         }
     }
 
+    /// <summary>Playnite's Apollo sync uses the Playnite id as the app's UUID too, so an app without a playnite:// link is found by that.</summary>
     private LibrarySnapshot WithPlaynite(LibrarySnapshot snapshot)
     {
         if (_playnite is null) return snapshot;
-        var games = snapshot.Games.Select(g => g with { Playnite = _playnite.Info(g.PlayniteId) }).ToList();
+        var games = snapshot.Games.Select(g => g with { Playnite = _playnite.Info(g.PlayniteId ?? g.Uuid) }).ToList();
         return snapshot with { Games = games, Revision = LibraryRevision.Of(games, snapshot.Problem) };
     }
 

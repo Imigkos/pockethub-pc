@@ -5,6 +5,7 @@ A small Windows app that pairs with **PocketHub Stream** on the handheld. It:
 - puts the PC to sleep when the handheld (or UpSnap's Sleep button) asks, and answers before it sleeps,
 - reports PC status: Apollo ready or not, and which game is being streamed,
 - restarts Apollo when it stops answering,
+- shows the handheld what Playnite knows: installed games, total playtime, genres, and exactly when a game starts and stops,
 - sleeps the PC when a stream has ended and nobody has used the PC for a while.
 
 It is a normal Windows app with one window. Minimizing or closing the window sends it to the notification area (bottom right), where it keeps running; right-click the tray icon to quit. When it starts with Windows it opens straight into the tray. Waking the PC stays with UpSnap's Wake-on-LAN, because a sleeping PC can't answer.
@@ -18,6 +19,8 @@ It only answers on LAN, link-local and Tailscale addresses, and everything excep
 3. Tick **Start with Windows**. Windows asks for permission once. This adds a logon task that starts PocketHub PC as administrator (so it can restart Apollo), in the tray, without asking again, plus a firewall rule for LAN and Tailscale. Then click **Restart as administrator** (or sign out and in).
 4. Click **Connect to Apollo**. PocketHub adds its commands to Apollo's *global prep* and *state* commands (keeping yours, with a backup of `sunshine.conf`) and restarts Apollo. From then on Apollo tells PocketHub when a stream starts, pauses, resumes and stops.
 5. Choose **Pair a handheld…** and enter the code on the handheld.
+
+6. Optional, with Playnite: click **Add to Playnite**, then restart Playnite. See [Playnite](#playnite).
 
 If you move the folder, choose **Start with Windows** and **Connect to Apollo** again.
 
@@ -39,6 +42,7 @@ UpSnap's Sleep button calls `http://<PC>:<port>/sleep?format=JSON`. PocketHub ca
 | Restart Apollo if it stops answering | On by default. |
 | Start with Windows | Logon task, as administrator, opens in the tray, no UAC prompt. |
 | Connect to Apollo | Adds the stream start/stop hook to Apollo. |
+| Playnite | **Add to Playnite** installs the add-on; afterwards the line says whether Playnite is open and reporting. |
 | Keep awake, Sleep now, Open log | **Keep awake** shows while idle sleep counts down; clicking the "sleeps in a minute" notification does the same. |
 
 The tray icon: left-click opens the window; right-click for Open, Sleep now and Quit.
@@ -50,6 +54,18 @@ Idle sleep only follows a stream: after Apollo reports the stream paused or stop
 ### Apollo watchdog
 
 Every 20 seconds PocketHub reads Apollo's `/serverinfo` on `127.0.0.1:47989`. If the `ApolloService` service is stopped it starts it; if the service runs but Apollo hasn't answered three times in a row, it restarts the service (killing a hung `sunshine.exe` if needed). It waits two minutes after start-up, after waking and after each restart, and makes at most three attempts an hour.
+
+### Playnite
+
+**Add to Playnite** copies a small add-on into Playnite's `Extensions` folder (`%APPDATA%\Playnite`, or next to a portable Playnite); Playnite loads it when it next starts. PocketHub PC keeps it at its own version from then on. To remove it, use Playnite's **Add-ons** window.
+
+The add-on tells PocketHub which games run, start and install, at once and every 30 seconds, and sends each game's playtime, genres, last played date and installed state when they change. It talks only to PocketHub on this PC, with the secret in PocketHub's settings file. With it:
+
+- the handheld shows total playtime, at the desk and streamed, plus genres and installed games. PocketHub keeps the last list, so it shows while Playnite is closed;
+- **Force close** ends the process Playnite started (or a window from the game's install folder) instead of whatever window is in front;
+- a game quit on the PC stops counting as running. Apollo doesn't notice that by itself, so launching the game again used to resume a stream without it.
+
+Playnite only knows games started through it. For others, and without the add-on, everything works as before.
 
 ## API (for the handheld)
 
@@ -94,15 +110,21 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
   "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null },
   "library": { "revision": "3f9c0a1b2c3d4e5f", "games": 214, "problem": null },
   "launch": { "state": "ready", "uuid": "<Apollo app UUID>", "name": "Hades", "message": null, "since": "2026-12-15T09:11:40+00:00" },
-  "gameProcess": { "name": "Hades", "pid": 18244, "responding": true }
+  "gameProcess": { "name": "Hades", "pid": 18244, "responding": true },
+  "playnite": {
+    "connected": true, "addonVersion": "1.0", "games": 412,
+    "running": [ { "playniteId": "0f6c2f1e-…", "name": "Hades", "since": "2026-12-15T09:12:03+00:00" } ],
+    "installing": [ "7a1d4c55-…" ]
+  }
 }
 ```
 
 - `power.state`: `awake`, or `sleeping` once a sleep request is being carried out.
 - `apollo.service`: `missing`, `stopped`, `starting`, `running`, `stopping`, `other`.
 - `apollo.watchdog.health`: `ok`, `waiting`, `recovering`, `gave_up`, `missing`, `disabled`.
-- `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit.
+- `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit (in Apollo, or on the PC when the Playnite add-on saw it stop).
 - `autoSleep.sleepAt` is set while idle sleep is counting down.
+- `playnite.connected` is true while Playnite is open with the add-on. `running` lists every game Playnite runs, streamed or not. `games` is 0 until the add-on has reported once.
 - `library.revision` changes whenever `/v1/library` would answer differently.
 
 ### Library
@@ -117,7 +139,9 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
   "problem": null,
   "games": [
     { "id": "AAAA…", "name": "Desktop", "uuid": "AAAA…", "playniteId": null, "cover": "<sha256>", "desktop": true },
-    { "id": "C5E1…", "name": "Hades", "uuid": "C5E1…", "playniteId": "0f6c2f1e-…", "cover": "<sha256>", "desktop": false },
+    { "id": "C5E1…", "name": "Hades", "uuid": "C5E1…", "playniteId": "0f6c2f1e-…", "cover": "<sha256>", "desktop": false,
+      "playnite": { "installed": true, "installing": false, "playtimeSec": 45120, "playCount": 31, "lastPlayed": "2026-12-14T21:40:00+00:00",
+                    "genres": ["Action", "Roguelike"], "source": "Steam" } },
     { "id": "name:old game", "name": "Old Game", "uuid": null, "playniteId": null, "cover": null, "desktop": false }
   ]
 }
@@ -126,6 +150,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 - `id` is the handheld's cache key: Apollo's app UUID upper-case, else `name:` plus the lower-cased name. Launch and the running game use the same UUID.
 - `playniteId` is read from a `playnite://play/<id>` (or `playnite://playnite/start/<id>`) link in the app's command, when there is one.
 - `cover` is the SHA-256 of the image file Apollo's `image-path` points to (absolute, or relative to Apollo's `assets` folder). Apollo's `box.png` placeholder counts as no cover. Fetch it from `/v1/library/covers/<cover>`; the same hash always means the same bytes.
+- `playnite` is what the Playnite add-on last said about the game; null (as for Desktop above) without the add-on or for a game Playnite doesn't have.
 - `problem`: `null`, `apollo_not_found` (no Apollo config folder) or `apps_unreadable` (no `apps.json`). The list is then empty. While Playnite is rewriting the file, the last good list is kept.
 - At most 5,000 games, names at most 200 characters, entries without a name skipped.
 
@@ -147,11 +172,11 @@ data: {"revision":"3f9c0a1b2c3d4e5f","games":214}
 : ping
 ```
 
-- `stream` is sent on every Apollo start, pause, resume and stop; its data is `status.stream`.
+- `stream` is sent on every Apollo start, pause, resume and stop, and when Playnite saw the game stop; its data is `status.stream`.
 - `library` is sent when the revision changes; fetch `/v1/library` then.
 - A `: ping` comment comes every 20 seconds. If nothing arrives for about 45 seconds, reconnect. After a reconnect, `hello` brings everything up to date, so no event is lost for good.
 - `launch` is the last launch from the handheld, null when there was none in the last two minutes: `starting` until the game's window shows (or 60 s pass), then `ready`; or `failed` with Apollo's `message`.
-- `gameProcess` is the process **Force close** ends: the process behind the foreground window since the game started (never a window that was open before it, nor Windows, Playnite, Apollo or a store launcher). `responding` is false while Windows shows it as "Not responding". Null when unknown, and always for Desktop.
+- `gameProcess` is the process **Force close** ends: the one Playnite reports with the add-on, else the process behind the foreground window since the game started (never a window that was open before it, nor Windows, Playnite, Apollo or a store launcher). `responding` is false while Windows shows it as "Not responding". Null when unknown, and always for Desktop.
 
 ### One-tap launch and force close
 
@@ -172,6 +197,7 @@ Each release carries the zip, `PocketHubPc.exe` and `release.json` (`schemaVersi
 ## Files
 
 - Settings: `%LOCALAPPDATA%\PocketHub\PC\settings.json` (handheld tokens are stored as SHA-256 hashes only).
+- What Playnite last reported: `%LOCALAPPDATA%\PocketHub\PC\playnite-library.json`.
 - Log: `%LOCALAPPDATA%\PocketHub\PC\pockethub-pc.log`.
 
 ## Building
@@ -183,4 +209,4 @@ dotnet test tests/PocketHub.Pc.Core.Tests
 dotnet publish src/PocketHub.Pc.Windows -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o out
 ```
 
-`PocketHub.Pc.Core` (HTTP API, pairing, watchdog and idle-sleep rules) is plain .NET and its tests run on Linux too. `PocketHub.Pc.Windows` is the window, tray icon and the Windows calls (sleep, idle time, services, scheduled task, firewall). CI builds both on `windows-latest`; run the **Windows** workflow with *release* ticked to publish a GitHub release.
+`PocketHub.Pc.Core` (HTTP API, pairing, watchdog and idle-sleep rules) is plain .NET and its tests run on Linux too. `PocketHub.Pc.Windows` is the window, tray icon and the Windows calls (sleep, idle time, services, scheduled task, firewall). `PocketHub.Playnite` is the Playnite add-on (.NET Framework 4.6.2), embedded in the exe; raise `Version` in its `extension.yaml` and project file when it changes, or installed copies stay as they are. CI builds everything on `windows-latest` and plays a test game in a real Playnite (`tests/playnite`); run the **Windows** workflow with *release* ticked to publish a GitHub release.

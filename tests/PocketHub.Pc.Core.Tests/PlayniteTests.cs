@@ -159,6 +159,7 @@ public sealed class PlayniteAddonTests : IDisposable
     };
 }
 
+[Collection("api")] // one server at a time: each picks a free port, and two at once can pick the same
 public sealed class PlayniteApiTests : IAsyncLifetime
 {
     private const string Hades = "0f6c2f1e-1111-2222-3333-444455556666";
@@ -280,6 +281,17 @@ public sealed class PlayniteApiTests : IAsyncLifetime
         var status = (await Get("/v1/status")).GetProperty("playnite");
         Assert.True(status.GetProperty("connected").GetBoolean());
         Assert.Equal(3001, status.GetProperty("games").GetInt32());
+    }
+
+    [Fact]
+    public async Task An_app_without_a_link_is_found_by_its_uuid()
+    {
+        const string celeste = "aaaa2f1e-1111-2222-3333-444455556666";
+        var apps = Path.Combine(_dir, "Apollo", "config", "apps.json");
+        File.WriteAllText(apps, JsonSerializer.Serialize(new { apps = new[] { new { name = "Celeste", uuid = celeste.ToUpperInvariant() } } }));
+        File.SetLastWriteTimeUtc(apps, DateTime.UtcNow.AddDays(1));
+        await Report("library", new PlayniteLibrary { Stamp = "s1", Games = [new PlayniteLibraryGame { Id = celeste, Playtime = 60 }] });
+        Assert.Equal(60, (await Get("/v1/library")).GetProperty("games")[0].GetProperty("playnite").GetProperty("playtimeSec").GetInt64());
     }
 
     [Fact]
