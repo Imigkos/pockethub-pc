@@ -2,7 +2,7 @@ namespace PocketHub.Pc.Windows;
 
 internal static class AppPaths
 {
-    public static string Folder { get; } =
+    public static string Folder { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PocketHub", "PC");
 
     public static string Settings => Path.Combine(Folder, "settings.json");
@@ -14,8 +14,10 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        var log = new FileLog(AppPaths.Log);
         var command = args.Length > 0 ? args[0] : "";
+        // The boot task names the user's folder, since the profile may not be loaded that early.
+        if (command == WindowsSetup.BeforeSignInArgument && args.Length > 1) AppPaths.Folder = args[1];
+        var log = new FileLog(AppPaths.Log);
 
         if (command == ApolloHooks.HookArgument)
         {
@@ -23,7 +25,8 @@ internal static class Program
             try
             {
                 var settings = SettingsStore.Peek(AppPaths.Settings);
-                HookClient.SendAsync(settings, args.ElementAtOrDefault(1), Environment.GetEnvironmentVariable).GetAwaiter().GetResult();
+                HookClient.SendAsync(settings, args.ElementAtOrDefault(1), Environment.GetEnvironmentVariable,
+                    missed: new StreamStateFile(AppPaths.Folder), processes: new WindowsApolloProcesses()).GetAwaiter().GetResult();
             }
             catch (Exception e)
             {
@@ -37,6 +40,9 @@ internal static class Program
 
         if (command == "--remove-task")
             return WindowsSetup.RemoveTask() ? 0 : 1;
+
+        if (command == WindowsSetup.BeforeSignInArgument)
+            return BeforeSignIn.Run(log);
 
         using var single = TryOwnSingleInstance();
         if (single is null) return 0;

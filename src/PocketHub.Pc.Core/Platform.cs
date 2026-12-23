@@ -5,6 +5,25 @@ public interface IPowerControl
 {
     /// <summary>Puts the PC to sleep (S3 or modern standby, whatever Windows offers).</summary>
     void Sleep();
+
+    /// <summary>
+    /// How long the PC has been asleep in total since Windows started. It only grows by sleeping, so a jump means the
+    /// PC woke. Null when that can't be told.
+    /// </summary>
+    TimeSpan? TotalSleep => null;
+}
+
+/// <summary>One running Apollo process. The start time is null when Windows doesn't let this app read it.</summary>
+public sealed record ApolloProcess(int Pid, DateTimeOffset? StartedAt)
+{
+    public bool IsSameAs(ApolloProcess other) =>
+        Pid == other.Pid && (StartedAt is null || other.StartedAt is null || StartedAt == other.StartedAt);
+}
+
+public interface IApolloProcesses
+{
+    /// <summary>Every Apollo process running now; empty when Apollo isn't running.</summary>
+    IReadOnlyList<ApolloProcess> Running();
 }
 
 public interface IUserActivity
@@ -36,6 +55,9 @@ public interface IGameProcesses
 {
     /// <summary>The process that owns the foreground window in the user's session, or null.</summary>
     GameProcess? Foreground();
+
+    /// <summary>The process with this id, or null when there is none.</summary>
+    GameProcess? Find(int pid);
 
     /// <summary>True while the same process (id and start time) still runs.</summary>
     bool IsAlive(GameProcess process);

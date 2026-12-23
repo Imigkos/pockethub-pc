@@ -7,14 +7,16 @@ namespace PocketHub.Pc.Windows;
 
 /// <summary>
 /// One-time setup that needs administrator rights: a logon task that starts the app elevated (no UAC prompt,
-/// and it may restart Apollo), a firewall rule for LAN and Tailscale, and Apollo's hook commands.
+/// and it may restart Apollo), a boot task that runs it without a window until then, a firewall rule for LAN and Tailscale, and Apollo's hook commands.
 /// </summary>
 internal static class WindowsSetup
 {
     public const string TaskName = "PocketHub PC";
+    public const string BootTaskName = "PocketHub PC before sign-in";
     public const string FirewallRule = "PocketHub PC";
     public const string SetupArgument = "--setup";
     public const string MinimizedArgument = "--minimized";
+    public const string BeforeSignInArgument = "--before-sign-in";
 
     public static string ExePath => Environment.ProcessPath ?? throw new InvalidOperationException("Unknown program path.");
 
@@ -27,7 +29,9 @@ internal static class WindowsSetup
         }
     }
 
-    public static bool TaskExists() => Run("schtasks.exe", $"/Query /TN \"{TaskName}\"", out _) == 0;
+    public static bool TaskExists() => Exists(TaskName);
+
+    private static bool Exists(string task) => Run("schtasks.exe", $"/Query /TN \"{task}\"", out _) == 0;
 
     /// <summary>Starts this program elevated with --setup (one UAC prompt) and waits for it. True on success.</summary>
     public static bool RunElevatedSetup(PcSettings settings) =>
@@ -60,11 +64,16 @@ internal static class WindowsSetup
         if (!IsElevated) return 2;
         var ports = args.Skip(1).Select(a => int.TryParse(a, out var p) ? p : 0).Where(p => p is > 0 and < 65536).ToArray();
         var ok = InstallTask(log);
+        // Not counted: without it PocketHub PC still starts at sign-in, and the log says why it is missing.
+        if (ok) InstallBootTask(log);
         ok &= SetFirewall(ports.Length > 0 ? ports : [47880], log);
         return ok ? 0 : 1;
     }
 
-    public static bool RemoveTask() => Run("schtasks.exe", $"/Delete /TN \"{TaskName}\" /F", out _) == 0;
+    public static bool RemoveTask() =>
+        Delete(TaskName) & (!Exists(BootTaskName) || Delete(BootTaskName));
+
+    private static bool Delete(string task) => Run("schtasks.exe", $"/Delete /TN \"{task}\" /F", out _) == 0;
 
     /// <summary>
     /// Runs the logon task now. The task always passes --minimized; a marker file asks that copy to show its window.
@@ -91,21 +100,58 @@ internal static class WindowsSetup
         return true;
     }
 
-    private static bool InstallTask(Action<string> log)
+    /// <summary>Adds the boot task to an install that already starts with Windows but predates it. Needs administrator rights.</summary>
+    public static void AddMissingBootTask(Action<string> log)
     {
-        var user = WindowsIdentity.GetCurrent().Name;
+        try
+        {
+            if (IsElevated && TaskExists() && !Exists(BootTaskName)) InstallBootTask(log);
+        }
+        catch (Exception e)
+        {
+            log($"Couldn't add the boot task: {e.Message}");
+        }
+    }
+
+    private static bool InstallTask(Action<string> log) =>
+        CreateTask(TaskName, "Starts PocketHub PC in the tray at logon.",
+            $"<LogonTrigger><Enabled>true</Enabled><UserId>{SecurityElement.Escape(UserName)}</UserId><Delay>PT10S</Delay></LogonTrigger>",
+            "InteractiveToken", MinimizedArgument, log);
+
+    /// <summary>
+    /// S4U runs it as this user before anyone signs in, without storing a password. Fast startup resumes Windows rather
+    /// than booting it and may skip boot triggers, so Windows' own "boot type" event (27) starts it too.
+    /// </summary>
+    private static bool InstallBootTask(Action<string> log)
+    {
+        const string query = """<QueryList><Query Id="0" Path="System"><Select Path="System">*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=27]]</Select></Query></QueryList>""";
+        return CreateTask(BootTaskName, "Runs PocketHub PC without a window until someone signs in, so the handheld can reach the PC.",
+            $"<BootTrigger><Enabled>true</Enabled></BootTrigger><EventTrigger><Enabled>true</Enabled><Subscription>{SecurityElement.Escape(query)}</Subscription></EventTrigger>",
+            "S4U", $"{BeforeSignInArgument} \"{AppPaths.Folder}\"", log);
+    }
+
+    private static string UserName
+    {
+        get
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return identity.Name;
+        }
+    }
+
+    private static bool CreateTask(string name, string description, string triggers, string logonType, string arguments, Action<string> log)
+    {
+        var user = SecurityElement.Escape(UserName);
         // XML rather than schtasks flags: only XML can lift the default 3-day run limit and the battery rules.
         var xml = $"""
             <?xml version="1.0" encoding="UTF-16"?>
             <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-              <RegistrationInfo><Description>Starts PocketHub PC in the tray at logon.</Description></RegistrationInfo>
-              <Triggers>
-                <LogonTrigger><Enabled>true</Enabled><UserId>{SecurityElement.Escape(user)}</UserId><Delay>PT10S</Delay></LogonTrigger>
-              </Triggers>
+              <RegistrationInfo><Description>{SecurityElement.Escape(description)}</Description></RegistrationInfo>
+              <Triggers>{triggers}</Triggers>
               <Principals>
                 <Principal id="Author">
-                  <UserId>{SecurityElement.Escape(user)}</UserId>
-                  <LogonType>InteractiveToken</LogonType>
+                  <UserId>{user}</UserId>
+                  <LogonType>{logonType}</LogonType>
                   <RunLevel>HighestAvailable</RunLevel>
                 </Principal>
               </Principals>
@@ -124,7 +170,7 @@ internal static class WindowsSetup
                 <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
               </Settings>
               <Actions Context="Author">
-                <Exec><Command>{SecurityElement.Escape(ExePath)}</Command><Arguments>{MinimizedArgument}</Arguments></Exec>
+                <Exec><Command>{SecurityElement.Escape(ExePath)}</Command><Arguments>{SecurityElement.Escape(arguments)}</Arguments></Exec>
               </Actions>
             </Task>
             """;
@@ -132,8 +178,8 @@ internal static class WindowsSetup
         try
         {
             File.WriteAllText(file, xml, Encoding.Unicode);
-            var code = Run("schtasks.exe", $"/Create /TN \"{TaskName}\" /XML \"{file}\" /F", out var output);
-            log($"schtasks create: {code} {output}");
+            var code = Run("schtasks.exe", $"/Create /TN \"{name}\" /XML \"{file}\" /F", out var output);
+            log($"schtasks create {name}: {code} {output}");
             return code == 0;
         }
         finally

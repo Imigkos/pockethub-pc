@@ -82,6 +82,14 @@ internal static partial class Native
         return TimeSpan.FromMilliseconds(idleMs);
     }
 
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool QueryUnbiasedInterruptTime(out ulong time);
+
+    /// <summary>Time asleep since Windows started: the tick count includes sleep, the unbiased time leaves it out.</summary>
+    public static TimeSpan? TotalSleep() =>
+        QueryUnbiasedInterruptTime(out var awake) ? TimeSpan.FromMilliseconds(Environment.TickCount64) - TimeSpan.FromTicks((long)awake) : null;
+
     /// <summary>Sleeps the PC. Needs the shutdown privilege, which every user has but must switch on.</summary>
     public static void Sleep()
     {

@@ -18,9 +18,9 @@ public interface IApolloFiles
 /// <summary>
 /// One app in Apollo's app list. Id is the handheld's cache key: Apollo's app UUID upper-case, else
 /// "name:" + the lower-cased name. Cover is the SHA-256 (hex) of the box art file, served at
-/// /v1/library/covers/{cover}.
+/// /v1/library/covers/{cover}. Playnite is what the Playnite add-on says about it, null without the add-on.
 /// </summary>
-public sealed record LibraryGame(string Id, string Name, string? Uuid, string? PlayniteId, string? Cover, bool Desktop);
+public sealed record LibraryGame(string Id, string Name, string? Uuid, string? PlayniteId, string? Cover, bool Desktop, PlayniteInfo? Playnite = null);
 
 /// <summary>Why the library is empty, when it is. Null when apps.json was read.</summary>
 public enum LibraryProblem { ApolloNotFound, AppsUnreadable }
@@ -44,6 +44,7 @@ public sealed class AppLibrary : BackgroundService
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
 
     private readonly IApolloFiles? _files;
+    private readonly PlayniteStore? _playnite;
     private readonly TimeProvider _time;
     private readonly ILogger<AppLibrary> _log;
     private readonly SemaphoreSlim _refresh = new(1, 1);
@@ -52,10 +53,12 @@ public sealed class AppLibrary : BackgroundService
     private volatile Dictionary<string, string> _coverFiles = new(StringComparer.OrdinalIgnoreCase);
     private FileVersion? _loadedFrom;
     private bool _loaded;
+    private int _playniteVersion;
 
-    public AppLibrary(IApolloFiles? files, TimeProvider time, ILogger<AppLibrary> log)
+    public AppLibrary(IApolloFiles? files, TimeProvider time, ILogger<AppLibrary> log, PlayniteStore? playnite = null)
     {
         _files = files;
+        _playnite = playnite;
         _time = time;
         _log = log;
     }
@@ -72,8 +75,8 @@ public sealed class AppLibrary : BackgroundService
             || (g.Uuid is not null && string.Equals(g.Uuid, idOrUuid, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>
-    /// Re-reads apps.json if it changed since the last read (a cheap file stat otherwise) and returns the
-    /// current snapshot. Safe to call from any thread.
+    /// Re-reads apps.json if it changed since the last read (a cheap file stat otherwise), adds what Playnite knows
+    /// about each game, and returns the current snapshot. Safe to call from any thread.
     /// </summary>
     public async Task<LibrarySnapshot> RefreshAsync(CancellationToken cancellationToken)
     {
@@ -82,20 +85,31 @@ public sealed class AppLibrary : BackgroundService
         {
             var before = _snapshot.Revision;
             var next = Load();
-            if (next is null) return _snapshot;
-            _snapshot = next.Value.Snapshot;
-            _coverFiles = next.Value.Covers;
-            if (next.Value.Snapshot.Revision != before)
+            var playniteVersion = _playnite?.Version ?? 0;
+            if (next is null && playniteVersion == _playniteVersion) return _snapshot;
+            _playniteVersion = playniteVersion;
+            if (next is not null) _coverFiles = next.Value.Covers;
+            var snapshot = WithPlaynite(next?.Snapshot ?? _snapshot);
+            _snapshot = snapshot;
+            if (snapshot.Revision != before)
             {
-                _log.LogInformation("Library has {Count} games (revision {Revision})", next.Value.Snapshot.Games.Count, next.Value.Snapshot.Revision);
-                Changed?.Invoke(next.Value.Snapshot);
+                _log.LogInformation("Library has {Count} games (revision {Revision})", snapshot.Games.Count, snapshot.Revision);
+                Changed?.Invoke(snapshot);
             }
-            return _snapshot;
+            return snapshot;
         }
         finally
         {
             _refresh.Release();
         }
+    }
+
+    /// <summary>Playnite's Apollo sync uses the Playnite id as the app's UUID too, so an app without a playnite:// link is found by that.</summary>
+    private LibrarySnapshot WithPlaynite(LibrarySnapshot snapshot)
+    {
+        if (_playnite is null) return snapshot;
+        var games = snapshot.Games.Select(g => g with { Playnite = _playnite.Info(g.PlayniteId ?? g.Uuid) }).ToList();
+        return snapshot with { Games = games, Revision = LibraryRevision.Of(games, snapshot.Problem) };
     }
 
     /// <summary>
@@ -339,8 +353,15 @@ public static class LibraryRevision
         var text = new StringBuilder();
         text.Append(problem?.ToString() ?? "ok").Append('\n');
         foreach (var g in games)
+        {
             text.Append(g.Id).Append('\t').Append(g.Name).Append('\t').Append(g.PlayniteId).Append('\t')
-                .Append(g.Cover).Append('\t').Append(g.Desktop ? '1' : '0').Append('\n');
+                .Append(g.Cover).Append('\t').Append(g.Desktop ? '1' : '0');
+            if (g.Playnite is { } p)
+                text.Append('\t').Append(p.Installed ? '1' : '0').Append(p.Installing ? '1' : '0').Append('\t').Append(p.PlaytimeSec)
+                    .Append('\t').Append(p.PlayCount).Append('\t').Append(p.LastPlayed?.ToUnixTimeSeconds())
+                    .Append('\t').AppendJoin('|', p.Genres).Append('\t').Append(p.Source);
+            text.Append('\n');
+        }
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16].ToLowerInvariant();
     }
 }

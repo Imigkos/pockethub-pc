@@ -24,6 +24,8 @@ internal sealed class AppController : IDisposable
     {
         Log = log;
         _ui = ui;
+        // First, so the settings are read after the copy from before sign-in made its last change to them.
+        TakeOver(SettingsStore.Peek(AppPaths.Settings));
         Settings = new SettingsStore(AppPaths.Settings);
         Pairing = new Pairing(Settings, TimeProvider.System);
         Apollo = new WindowsApolloService(() => Settings.Current.Apollo.ServiceName);
@@ -36,7 +38,10 @@ internal sealed class AppController : IDisposable
 
         Log.Info($"Started {PcApi.Version}, elevated={WindowsSetup.IsElevated}, path={WindowsSetup.ExePath}");
         SelfUpdate.CleanUp();
+        // Installs from before the boot task existed get it on their first start as administrator, without a prompt.
+        Task.Run(() => WindowsSetup.AddMissingBootTask(Log.Info));
         StartHost();
+        UpdatePlayniteAddon();
         // First check a minute after start, then twice a day. Costs one small request when idle.
         _updateTimer = new System.Threading.Timer(_ => OnUi(() => _ = CheckForUpdateAsync(quiet: true)), null, TimeSpan.FromMinutes(1), UpdateCheckInterval);
     }
@@ -189,6 +194,7 @@ internal sealed class AppController : IDisposable
     public WindowsApolloService Apollo { get; }
     public ApolloWebClient ApolloWeb { get; }
     public PcSupervisor? Supervisor { get; private set; }
+    public PlayniteStore? Playnite { get; private set; }
     /// <summary>The game library the handhelds browse, for the window's box art. Null while the host isn't running.</summary>
     public AppLibrary? Library { get; private set; }
     public string? HostError { get; private set; }
@@ -229,9 +235,54 @@ internal sealed class AppController : IDisposable
     public void ForgetApolloLogin() =>
         Settings.Update(s => s with { Apollo = s.Apollo with { WebUser = "", WebPasswordProtected = "" } });
 
+    // ---------- Playnite add-on ----------
+
+    public enum PlayniteState { NoPlaynite, NotAdded, WaitingForPlaynite, Closed, Connected }
+
+    public PlayniteState PlayniteAddonState()
+    {
+        if (Playnite?.Connected == true) return PlayniteState.Connected;
+        if (PlayniteSetup.ExtensionsFolder() is not { } folder) return PlayniteState.NoPlaynite;
+        if (PlayniteAddon.InstalledVersion(folder) is null) return PlayniteState.NotAdded;
+        return Playnite?.Games > 0 ? PlayniteState.Closed : PlayniteState.WaitingForPlaynite;
+    }
+
+    /// <summary>Copies the add-on into Playnite, which loads it when it next starts. Returns an error or null.</summary>
+    public string? AddToPlaynite()
+    {
+        if (PlayniteSetup.ExtensionsFolder() is not { } folder) return "Couldn't find Playnite on this PC. Start Playnite once, then try again.";
+        try
+        {
+            PlayniteAddon.Install(folder, PlayniteSetup.Files());
+            Log.Info($"Playnite: put add-on {PlayniteSetup.CarriedVersion} in {folder}");
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Write("error", "playnite", e.ToString());
+            return $"Couldn't add PocketHub to Playnite: {e.Message}";
+        }
+    }
+
+    /// <summary>Once added, the add-on follows this program's version. Playnite picks it up when it next starts.</summary>
+    private void UpdatePlayniteAddon()
+    {
+        if (PlayniteSetup.ExtensionsFolder() is { } folder && PlayniteAddon.InstalledVersion(folder) is { } installed
+            && installed != PlayniteSetup.CarriedVersion) AddToPlaynite();
+    }
+
     // ---------- HTTP host ----------
 
-    private void StartHost()
+    /// <summary>Has the copy that ran before sign-in quit. True when there was one and its port is free now.</summary>
+    private bool TakeOver(PcSettings settings)
+    {
+        var taken = false;
+        OffUi(async () => taken = await HandOver.TakeOverAsync(settings));
+        if (taken) Log.Info("Took over from the copy that ran before sign-in");
+        return taken;
+    }
+
+    private void StartHost(bool retry = true)
     {
         var settings = Settings.Current;
         _hostShape = (settings.Port, settings.SolCompat.Enabled, settings.SolCompat.Port);
@@ -245,7 +296,11 @@ internal sealed class AppController : IDisposable
                 TimeProvider.System,
                 Apollo,
                 ApolloWeb,
-                new WindowsGameProcesses());
+                new WindowsGameProcesses(),
+                new WindowsApolloProcesses(),
+                new StreamStateFile(AppPaths.Folder),
+                DownloadMonitor.SystemReceived,
+                TailscaleProgram.Create());
             var host = PcApi.Build(Settings, Pairing, platform, IPAddress.IPv6Any,
                 logging: l => l.AddProvider(new FileLoggerProvider(Log)));
             // Started and stopped off the UI thread. Started from it, the hosted services' awaits would come back to the
@@ -255,7 +310,7 @@ internal sealed class AppController : IDisposable
             HostError = null;
             var supervisor = host.Services.GetRequiredService<PcSupervisor>();
             supervisor.IdleSleepWarning += _ => OnUi(() => Notify?.Invoke(
-                "PC sleeps in a minute", "The stream ended and nobody is using the PC. Click here to keep it awake.", true));
+                "PC sleeps in a minute", "Nobody is using the PC. Click here to keep it awake.", true));
             supervisor.ApolloRecovered += action => OnUi(() => Notify?.Invoke("Apollo restarted",
                 action == WatchdogAction.StartService
                     ? "Apollo was stopped, so PocketHub started it again."
@@ -268,13 +323,21 @@ internal sealed class AppController : IDisposable
             };
             Supervisor = supervisor;
             Library = host.Services.GetRequiredService<AppLibrary>();
+            Playnite = host.Services.GetRequiredService<PlayniteStore>();
         }
         catch (Exception e)
         {
+            // The copy from before sign-in may have started listening just after the first look.
+            if (retry && TakeOver(settings))
+            {
+                StartHost(retry: false);
+                return;
+            }
             Log.Write("error", "host", e.ToString());
             _host = null;
             Supervisor = null;
             Library = null;
+            Playnite = null;
             var ports = settings.SolCompat.Enabled ? $"{settings.Port} or {settings.SolCompat.Port}" : settings.Port.ToString();
             HostError = $"Can't listen on port {ports}. If SOL (sol.exe) still runs, close it, then restart PocketHub PC.";
             Notify?.Invoke("PocketHub PC can't listen", HostError, false);
@@ -287,6 +350,7 @@ internal sealed class AppController : IDisposable
         _host = null;
         Supervisor = null;
         Library = null;
+        Playnite = null;
         if (host is null) return;
         var watch = Stopwatch.StartNew();
         try
@@ -358,6 +422,7 @@ internal sealed class AppController : IDisposable
         var settings = Settings.Current.AutoSleep;
         if (!settings.Enabled) return "Off";
         if (Supervisor?.IdleSleep.SleepAt is { } at) return $"Sleeps at {at.LocalDateTime:t} unless someone uses the PC";
+        if (Supervisor?.IdleSleep.WaitingForDownload == true) return "after the download finishes";
         return $"{settings.IdleMinutes} idle minutes after a stream ends";
     }
 
@@ -373,7 +438,7 @@ internal sealed class AppController : IDisposable
 
     public bool StartsWithWindows() => WindowsSetup.TaskExists();
 
-    /// <summary>Creates the logon task and firewall rule (one UAC prompt). Returns an error message or null.</summary>
+    /// <summary>Creates the logon and boot tasks and the firewall rule (one UAC prompt). Returns an error message or null.</summary>
     public string? EnableStartWithWindows()
     {
         Log.Info("Setting up Start with Windows");

@@ -27,6 +27,9 @@ public static class NetworkPolicy
         (IPAddress.Parse("fe80::"), 10),       // link-local
     ];
 
+    private static readonly IPAddress TailscaleV4 = IPAddress.Parse("100.64.0.0");
+    private static readonly IPAddress TailscaleV6 = IPAddress.Parse("fd7a:115c:a1e0::");
+
     public static bool IsAllowed(IPAddress? address)
     {
         if (address is null) return false;
@@ -39,6 +42,13 @@ public static class NetworkPolicy
             _ => [],
         };
         return ranges.Any(r => InRange(address, r.Network, r.Prefix));
+    }
+
+    /// <summary>True for addresses Tailscale gives its devices: 100.64.0.0/10 and fd7a:115c:a1e0::/48.</summary>
+    public static bool IsTailscale(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        return InRange(address, TailscaleV4, 10) || InRange(address, TailscaleV6, 48);
     }
 
     public static bool IsLoopback(IPAddress? address) =>

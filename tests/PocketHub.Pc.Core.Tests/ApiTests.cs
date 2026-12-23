@@ -31,6 +31,7 @@ internal sealed class FakeApollo : IApolloService, IApolloProbe
     public Task<ServerInfo?> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(Info);
 }
 
+[Collection("api")] // one server at a time: each picks a free port, and two at once can pick the same
 public sealed class ApiTests : IAsyncLifetime
 {
     private readonly string _dir = Directory.CreateTempSubdirectory().FullName;

@@ -15,7 +15,7 @@ public enum LaunchPhase
 /// <summary>The last launch the handheld asked for. Status shows it for a couple of minutes.</summary>
 public sealed record LaunchState(LaunchPhase State, string Uuid, string? Name, string? Message, DateTimeOffset Since);
 
-public enum LaunchOutcome { Started, AlreadyRunning, OtherGameRunning, NotAvailable, ApolloLoginMissing, ApolloLoginRejected, ApolloRefused, ApolloUnreachable }
+public enum LaunchOutcome { Started, AlreadyRunning, OtherGameRunning, NotAvailable, SignInNeeded, ApolloLoginMissing, ApolloLoginRejected, ApolloRefused, ApolloUnreachable }
 
 public sealed record LaunchResult(LaunchOutcome Outcome, string? Message = null, StreamGame? Running = null);
 
@@ -26,7 +26,8 @@ public sealed record KillResult(KillOutcome Outcome, GameProcess? Process, bool 
 /// <summary>
 /// One-tap launch and force close. Launch asks Apollo itself to start the app, at the handheld's stream size on a
 /// virtual display, so the stream that follows resumes the running game instead of starting it. While a game runs,
-/// a quick check remembers the process that owns the foreground window: that is the process force close ends.
+/// a quick check remembers its process, which is the one force close ends: the one Playnite reports when its add-on is
+/// installed, else the process that owns the foreground window.
 /// </summary>
 public sealed class GameControl : BackgroundService
 {
@@ -56,20 +57,30 @@ public sealed class GameControl : BackgroundService
     private readonly StreamTracker _stream;
     private readonly IApolloControl? _apollo;
     private readonly IGameProcesses? _processes;
+    private readonly PlayniteStore? _playnite;
+    private readonly AppLibrary? _library;
     private readonly TimeProvider _time;
     private readonly ILogger<GameControl> _log;
     private readonly object _gate = new();
     private LaunchState? _launch;
     private GameProcess? _game;
+    private bool _ended;
 
-    public GameControl(StreamTracker stream, TimeProvider time, ILogger<GameControl> log, IApolloControl? apollo = null, IGameProcesses? processes = null)
+    public GameControl(StreamTracker stream, TimeProvider time, ILogger<GameControl> log, IApolloControl? apollo = null, IGameProcesses? processes = null,
+        PlayniteStore? playnite = null, AppLibrary? library = null, bool signedIn = true)
     {
+        SignedIn = signedIn;
         _stream = stream;
         _time = time;
         _log = log;
         _apollo = apollo;
         _processes = processes;
+        _playnite = playnite;
+        _library = library;
     }
+
+    /// <summary>False while the PC is still at the Windows sign-in screen after a boot. Apollo can't start games there.</summary>
+    public bool SignedIn { get; }
 
     public bool CanLaunch => _apollo is not null;
 
@@ -92,6 +103,28 @@ public sealed class GameControl : BackgroundService
         get { lock (_gate) return _game; }
     }
 
+    /// <summary>
+    /// True when Playnite saw the game stop that Apollo still calls running. Apollo's apps only start Playnite's link, so
+    /// Apollo doesn't notice when the game itself is quit.
+    /// </summary>
+    public bool GameEnded
+    {
+        get
+        {
+            var stream = _stream.Snapshot;
+            if (stream.Game is not { } game || IsDesktop(game) || PlayniteId(game) is not { } id) return false;
+            if (_playnite!.StoppedAt(id) is not { } stopped || stopped < (stream.GameSince ?? DateTimeOffset.MaxValue)) return false;
+            // A launcher can hand over to the real game and exit: while a game process lives, the game isn't over.
+            return GameProcess is null && _time.GetUtcNow() - stopped >= StartSlack;
+        }
+    }
+
+    /// <summary>Raised when <see cref="GameEnded"/> changed.</summary>
+    public event Action? GameEndedChanged;
+
+    private string? PlayniteId(StreamGame? game) =>
+        _playnite is null || game?.Uuid is not { } uuid ? null : _library?.Find(uuid)?.PlayniteId ?? uuid;
+
     public bool IsResponding(GameProcess process)
     {
         try
@@ -107,9 +140,12 @@ public sealed class GameControl : BackgroundService
 
     public async Task<LaunchResult> LaunchAsync(string uuid, LaunchDisplay? display, bool replace, CancellationToken cancellationToken)
     {
+        if (!SignedIn) return new(LaunchOutcome.SignInNeeded, "The PC is at the Windows sign-in screen. Stream the Desktop and sign in first.");
         if (_apollo is null) return new(LaunchOutcome.NotAvailable, "This PC can't start games.");
         var running = _stream.Snapshot.Game;
-        if (running is not null && string.Equals(running.Uuid, uuid, StringComparison.OrdinalIgnoreCase))
+        // The game was quit but Apollo still holds its app: resuming that would stream a PC without the game.
+        if (running is not null && GameEnded) replace = true;
+        else if (running is not null && string.Equals(running.Uuid, uuid, StringComparison.OrdinalIgnoreCase))
         {
             lock (_gate) _launch = new LaunchState(LaunchPhase.Ready, uuid, running.Name, "Already running", _time.GetUtcNow());
             return new(LaunchOutcome.AlreadyRunning, Running: running);
@@ -196,14 +232,22 @@ public sealed class GameControl : BackgroundService
         var starting = launch is { State: LaunchPhase.Starting };
         var game = stream.Game is { } g && !IsDesktop(g) ? g : null;
 
+        // Playnite knows the game's process and folder, so the foreground window only fills in what Playnite can't say.
+        var reported = _playnite?.RunningGame(PlayniteId(stream.Game ?? (launch is null ? null : new StreamGame(launch.Uuid, ""))));
         GameProcess? seen = null;
+        var windowUp = false;
         if ((game is not null || starting) && _processes is not null)
         {
             var since = stream.GameSince ?? launch?.Since;
             try
             {
                 var front = _processes.Foreground();
-                if (front is not null && since is not null && IsGameCandidate(front, since.Value)) seen = front;
+                if (front is not null && since is not null && IsGameCandidate(front, since.Value))
+                {
+                    windowUp = true;
+                    seen = Pick(reported, front);
+                }
+                else if (reported is not null) seen = Pick(reported, null);
             }
             catch (Exception e)
             {
@@ -220,7 +264,7 @@ public sealed class GameControl : BackgroundService
             if (_launch is { State: LaunchPhase.Starting } current)
             {
                 var name = current.Name ?? (game is not null && string.Equals(game.Uuid, current.Uuid, StringComparison.OrdinalIgnoreCase) ? game.Name : null);
-                if (_game is not null && _game.StartedAt >= current.Since - StartSlack)
+                if (windowUp && _game is not null && _game.StartedAt >= current.Since - StartSlack)
                     _launch = current with { State = LaunchPhase.Ready, Name = name, Since = now };
                 else if (now - current.Since >= ReadyTimeout)
                     _launch = current with { State = LaunchPhase.Ready, Name = name, Message = "The game's window didn't show yet", Since = now };
@@ -228,7 +272,30 @@ public sealed class GameControl : BackgroundService
                     _launch = current with { Name = name };
             }
         }
+
+        var ended = GameEnded;
+        if (ended == _ended) return;
+        _ended = ended;
+        GameEndedChanged?.Invoke();
     }
+
+    /// <summary>
+    /// The game's process, best first: a window from the game's own folder, the process chosen before if it is from there,
+    /// the process Playnite saw start, then the foreground window.
+    /// </summary>
+    private GameProcess? Pick(PlayniteGame? reported, GameProcess? front)
+    {
+        if (reported is null) return front;
+        if (front is not null && IsInside(front.Path, reported.InstallDirectory)) return front;
+        var current = GameProcess;
+        if (current is not null && IsInside(current.Path, reported.InstallDirectory) && SafeAlive(current)) return current;
+        if (reported.Process is { } process && SafeAlive(process)) return process;
+        return front;
+    }
+
+    private static bool IsInside(string? path, string? folder) =>
+        path is not null && folder?.TrimEnd('\\', '/') is { Length: > 3 } root
+        && path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase);
 
     private bool SafeAlive(GameProcess process)
     {

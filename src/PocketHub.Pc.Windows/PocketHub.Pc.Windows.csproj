@@ -34,6 +34,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\PocketHub.Pc.Core\PocketHub.Pc.Core.csproj" />
+    <!-- The Playnite add-on: built first, for .NET Framework, then carried inside this program. Not referenced. -->
+    <ProjectReference Include="..\PocketHub.Playnite\PocketHub.Playnite.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishSingleFile;IncludeNativeLibrariesForSelfExtract;EnableCompressionInSingleFile;Version" />
+    <EmbeddedResource Include="..\PocketHub.Playnite\bin\$(Configuration)\PocketHubPlaynite.dll" LogicalName="PocketHub.Playnite.PocketHubPlaynite.dll" />
+    <EmbeddedResource Include="..\PocketHub.Playnite\extension.yaml" LogicalName="PocketHub.Playnite.extension.yaml" />
+    <EmbeddedResource Include="..\PocketHub.Playnite\icon.png" LogicalName="PocketHub.Playnite.icon.png" />
   </ItemGroup>
 
 </Project>

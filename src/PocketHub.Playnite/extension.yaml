@@ -1,0 +1,10 @@
+Id: PocketHub_PC
+Name: PocketHub
+Author: Imigkos
+Version: 1.0
+Module: PocketHubPlaynite.dll
+Type: GenericPlugin
+Icon: icon.png
+Links:
+  - Name: PocketHub PC
+    Url: https://github.com/Imigkos/pockethub-pc
