@@ -86,7 +86,22 @@ internal static class WindowsSetup
 
     public static string ShowWindowMarker => Path.Combine(AppPaths.Folder, "show-window-once");
 
-    /// <summary>True (once) when the copy that started this one asked for the window to be shown.</summary>
+    /// <summary>Has the copy that runs in the tray show its window. A file, because it also reaches a copy that runs as administrator.</summary>
+    public static void AskToShowWindow()
+    {
+        Native.LetOthersComeToFront();
+        try
+        {
+            File.Delete(ShowWindowMarker); // Only a new file is noticed.
+            using var marker = new FileStream(ShowWindowMarker, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Then the window stays in the tray.
+        }
+    }
+
+    /// <summary>True (once) when another copy asked for the window to be shown.</summary>
     public static bool TakeShowWindowMarker()
     {
         if (!File.Exists(ShowWindowMarker)) return false;
@@ -94,7 +109,7 @@ internal static class WindowsSetup
         {
             File.Delete(ShowWindowMarker);
         }
-        catch (IOException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
         }
         return true;

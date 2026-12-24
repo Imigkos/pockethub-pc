@@ -9,6 +9,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly Icon[] _trayIcons;
     private readonly Icon _windowIcon;
     private readonly System.Windows.Forms.Timer _trayState;
+    private readonly FileSystemWatcher? _showRequests;
     private TrayState _shown = (TrayState)(-1);
     private bool _lastBalloonIsIdleWarning;
 
@@ -54,6 +55,7 @@ internal sealed class TrayApp : ApplicationContext
         _trayState.Start();
         ShowTrayState();
 
+        _showRequests = WatchShowRequests(log);
         if (!startMinimized) _form.ShowFromTray();
         else if (_app.HostError is { } error) Balloon("PocketHub PC can't listen", error, false);
     }
@@ -62,6 +64,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (disposing)
         {
+            _showRequests?.Dispose();
             _icon.Visible = false;
             _icon.Dispose();
             _form.PrepareToQuit();
@@ -74,19 +77,45 @@ internal sealed class TrayApp : ApplicationContext
         base.Dispose(disposing);
     }
 
+    /// <summary>Shows the window when PocketHub PC is started again while it runs in the tray.</summary>
+    private FileSystemWatcher? WatchShowRequests(FileLog log)
+    {
+        var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        try
+        {
+            var watcher = new FileSystemWatcher(AppPaths.Folder, Path.GetFileName(WindowsSetup.ShowWindowMarker));
+            watcher.Created += (_, _) => ui.Post(_ =>
+            {
+                if (_form.IsDisposed || !WindowsSetup.TakeShowWindowMarker()) return;
+                log.Info("Started a second time: showing the window");
+                _form.ShowFromTray();
+            }, null);
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            log.Write("warn", "app", $"Can't watch for a second start: {e.Message}");
+            return null;
+        }
+    }
+
     private enum TrayState { Ready, Live, Alert }
 
     private void ShowTrayState()
     {
         var supervisor = _app.Supervisor;
-        var stream = supervisor?.Stream.Snapshot;
+        var stream = _app.Stream;
+        var sleep = supervisor?.IdleSleep;
+        var problem = supervisor?.Watchdog.Status is { ApolloReady: false } apollo ? ApolloProblem.Of(apollo) : null;
         var (state, text) = supervisor switch
         {
             null => (TrayState.Alert, "PocketHub PC can't listen"),
             _ when stream?.Active == true => (TrayState.Live, stream.Game is { } game ? $"Streaming {game.Name}" : "Streaming"),
-            _ when supervisor.IdleSleep.SleepAt is not null => (TrayState.Alert, "PocketHub PC: sleeping soon"),
-            _ when supervisor.Watchdog.Status.ApolloReady => (TrayState.Ready, "PocketHub PC: ready to stream"),
-            _ => (TrayState.Alert, "PocketHub PC: Apollo isn't answering"),
+            _ when problem is not null => (problem.Passing ? TrayState.Ready : TrayState.Alert, $"PocketHub PC: {problem.Headline}"),
+            _ when sleep?.Decision == IdleSleepDecision.Warn => (TrayState.Alert, "PocketHub PC: sleeps in under a minute"),
+            _ when sleep?.SleepAt is { } at => (TrayState.Ready, $"PocketHub PC: sleeps at {at.LocalDateTime:t}"),
+            _ => (TrayState.Ready, "PocketHub PC: ready to stream"),
         };
         // Tray tips are short: NotifyIcon refuses text past 63 characters on some Windows versions.
         text = text.Length > 63 ? text[..62] + "…" : text;

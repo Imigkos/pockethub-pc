@@ -4,19 +4,24 @@ using System.Net.Sockets;
 
 namespace PocketHub.Pc.Windows;
 
-/// <summary>The pairing dialog: shows the pairing code until a handheld pairs or it expires.</summary>
+/// <summary>
+/// The pairing dialog: shows the pairing code until a handheld pairs. A code that ran out, or was closed after wrong
+/// guesses, says so and offers a new one. It never renews by itself, or someone could keep guessing.
+/// </summary>
 internal sealed class PairForm : Form
 {
     private readonly Pairing _pairing;
     private readonly Label _expires;
     private readonly ThinBar _bar = new() { Size = new Size(320, 6), Margin = new Padding(0, 2, 0, 0) };
     private readonly System.Windows.Forms.Timer _timer;
-    private readonly DateTimeOffset _expiresAt;
+    private readonly CodeTile _code;
+    private readonly PillButton _newCode = new("New code", primary: true) { Visible = false, Margin = new Padding(0, 0, 8, 0) };
+    private DateTimeOffset _expiresAt;
 
     public PairForm(Pairing pairing, int port)
     {
         _pairing = pairing;
-        var code = pairing.StartCode();
+        _code = new CodeTile(pairing.StartCode());
         _expiresAt = DateTimeOffset.UtcNow + Pairing.CodeLifetime;
 
         Text = "Pair a handheld";
@@ -42,10 +47,11 @@ internal sealed class PairForm : Form
         };
         layout.Controls.Add(Theme.Text("Pair a handheld", Theme.Heading));
         layout.Controls.Add(Theme.Text("On the handheld, enter this code when PocketHub asks for it:"));
-        layout.Controls.Add(new CodeTile(code));
+        layout.Controls.Add(_code);
         layout.Controls.Add(_bar);
         _expires = Theme.Text(font: Theme.Small, color: Theme.Muted);
         _expires.Margin = new Padding(0, 4, 0, 16);
+        _expires.MaximumSize = new Size(320, 0);
         layout.Controls.Add(_expires);
         layout.Controls.Add(Theme.Text("Where the handheld finds this PC", Theme.Heading));
         var mono = new Font("Consolas", 10.5f);
@@ -61,8 +67,12 @@ internal sealed class PairForm : Form
             row.Controls.Add(value);
             layout.Controls.Add(row);
         }
-        var cancel = new PillButton("Cancel") { DialogResult = DialogResult.Cancel, Margin = new Padding(0, 18, 0, 0) };
-        layout.Controls.Add(cancel);
+        var cancel = new PillButton("Cancel") { DialogResult = DialogResult.Cancel, Margin = Padding.Empty };
+        _newCode.Click += (_, _) => StartOver();
+        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 18, 0, 0), BackColor = Theme.Background };
+        buttons.Controls.Add(_newCode);
+        buttons.Controls.Add(cancel);
+        layout.Controls.Add(buttons);
         CancelButton = cancel;
         Controls.Add(layout);
 
@@ -85,16 +95,40 @@ internal sealed class PairForm : Form
         base.OnFormClosed(e);
     }
 
+    private void StartOver()
+    {
+        _code.Show(_pairing.StartCode(), usable: true);
+        _expiresAt = DateTimeOffset.UtcNow + Pairing.CodeLifetime;
+        _expires.ForeColor = Theme.Muted;
+        _newCode.Visible = false;
+        _timer.Start();
+        UpdateCountdown();
+    }
+
     private void UpdateCountdown()
     {
-        var left = _expiresAt - DateTimeOffset.UtcNow;
-        if (left <= TimeSpan.Zero || !_pairing.IsOpen)
+        switch (_pairing.Window)
         {
-            Close();
-            return;
+            case PairingWindow.Open:
+                var left = _expiresAt - DateTimeOffset.UtcNow;
+                if (left < TimeSpan.Zero) left = TimeSpan.Zero;
+                _expires.Text = $"Code expires in {left:m\\:ss}";
+                _bar.Value = (float)(left / Pairing.CodeLifetime);
+                break;
+            case PairingWindow.Closed:
+                Close(); // A handheld paired.
+                break;
+            case var why:
+                _timer.Stop();
+                _code.Show(_code.Text, usable: false);
+                _bar.Value = 0;
+                _expires.ForeColor = Theme.Warning;
+                _expires.Text = why == PairingWindow.TooManyWrongCodes
+                    ? $"Closed after {Pairing.MaxAttempts} wrong codes. Get a new code to try again."
+                    : "This code has expired. Get a new code to pair.";
+                _newCode.Visible = true;
+                break;
         }
-        _expires.Text = $"Code expires in {left:m\\:ss}";
-        _bar.Value = (float)(left / Pairing.CodeLifetime);
     }
 
     /// <summary>LAN and Tailscale addresses this PC answers on, with where each one works.</summary>
@@ -123,6 +157,7 @@ internal sealed class PairForm : Form
 internal sealed class CodeTile : Control
 {
     private static readonly Font CodeFont = Theme.Numeral;
+    private bool _usable = true;
 
     public CodeTile(string code)
     {
@@ -130,6 +165,14 @@ internal sealed class CodeTile : Control
         Size = new Size(320, 84);
         Margin = new Padding(0, 14, 0, 12);
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+    }
+
+    /// <summary>Shows [code], greyed out once it no longer works.</summary>
+    public void Show(string code, bool usable)
+    {
+        Text = code;
+        _usable = usable;
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -148,7 +191,7 @@ internal sealed class CodeTile : Control
         for (var i = 0; i < Text.Length; i++)
         {
             if (i == Text.Length / 2) x += gap;
-            TextRenderer.DrawText(g, Text[i].ToString(), CodeFont, new Rectangle(x, 0, slot, Height), Theme.Accent,
+            TextRenderer.DrawText(g, Text[i].ToString(), CodeFont, new Rectangle(x, 0, slot, Height), _usable ? Theme.Accent : Theme.Faint,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             x += slot;
         }

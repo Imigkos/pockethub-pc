@@ -23,9 +23,9 @@ internal sealed class FileLog
                 if (info.Exists && info.Length > MaxBytes) File.Move(Path, Path + ".old", overwrite: true);
                 File.AppendAllText(Path, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} {level,-5} {category}: {message}{Environment.NewLine}");
             }
-            catch (IOException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // Logging must never take the app down.
+                // Logging must never take the app down, nor the command Apollo waits for before a game.
             }
         }
     }
@@ -50,7 +50,7 @@ internal sealed class FileLoggerProvider : ILoggerProvider
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) =>
-            logLevel >= (category is "PcSupervisor" or "PlayniteStore" ? LogLevel.Information : LogLevel.Warning);
+            logLevel >= (category is "PcSupervisor" or "PlayniteStore" or "GameControl" or "AppLibrary" ? LogLevel.Information : LogLevel.Warning);
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {

@@ -42,6 +42,10 @@ public sealed class AppLibrary : BackgroundService
     public const long MaxCoverBytes = 3 * 1024 * 1024;
     public const long MaxAppsFileBytes = 16 * 1024 * 1024;
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+    /// <summary>Box art files are looked at this often: Playnite's sync writes and replaces them without touching apps.json.</summary>
+    public static readonly TimeSpan ArtCheckInterval = TimeSpan.FromSeconds(30);
+    /// <summary>How long the last good list stays when apps.json (or Apollo's folder) is gone, as while Apollo updates.</summary>
+    public static readonly TimeSpan MissingHold = TimeSpan.FromMinutes(2);
 
     private readonly IApolloFiles? _files;
     private readonly PlayniteStore? _playnite;
@@ -54,6 +58,13 @@ public sealed class AppLibrary : BackgroundService
     private FileVersion? _loadedFrom;
     private bool _loaded;
     private int _playniteVersion;
+    private List<AppEntry> _entries = [];
+    /// <summary>The box art files the list was built from, one per entry; null where there was none to read.</summary>
+    private List<FileVersion?> _art = [];
+    private DateTimeOffset _artCheckedAt;
+    /// <summary>Set when a cover's file turned out to be a different one: the next refresh looks at once.</summary>
+    private volatile bool _artStale;
+    private DateTimeOffset? _missingSince;
 
     public AppLibrary(IApolloFiles? files, TimeProvider time, ILogger<AppLibrary> log, PlayniteStore? playnite = null)
     {
@@ -123,14 +134,22 @@ public sealed class AppLibrary : BackgroundService
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaxCoverBytes) return null;
+            if (!info.Exists || info.Length > MaxCoverBytes)
+            {
+                _artStale = true;
+                return null;
+            }
             bytes = await File.ReadAllBytesAsync(path, cancellationToken);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
-        if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), sha256, StringComparison.OrdinalIgnoreCase)) return null;
+        if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            _artStale = true;
+            return null;
+        }
         var type = ImageType(bytes);
         return type is null ? null : new CoverImage(bytes, type);
     }
@@ -168,19 +187,20 @@ public sealed class AppLibrary : BackgroundService
             configFile = null;
         }
         var configDir = configFile is null ? null : Path.GetDirectoryName(configFile);
-        if (configDir is null || !Directory.Exists(configDir))
-            return Publish(null, [], LibraryProblem.ApolloNotFound);
+        if (configDir is null || !Directory.Exists(configDir)) return Missing(LibraryProblem.ApolloNotFound);
 
         var appsFile = AppsFile(configFile!, configDir);
         var version = FileVersion.Of(appsFile);
-        if (version is null) return Publish(null, [], LibraryProblem.AppsUnreadable);
-        if (_loaded && Equals(_loadedFrom, version)) return null;
+        if (version is null) return Missing(LibraryProblem.AppsUnreadable);
+        _missingSince = null;
+        var assetsDir = Path.Combine(Path.GetDirectoryName(configDir) ?? configDir, "assets");
+        if (_loaded && Equals(_loadedFrom, version))
+            return ArtChanged(configDir, assetsDir) ? Build(version, configDir, assetsDir) : null;
 
-        List<AppEntry> entries;
         try
         {
             if (version.Length > MaxAppsFileBytes) throw new InvalidDataException("apps.json is too large");
-            entries = ParseApps(File.ReadAllText(appsFile));
+            _entries = ParseApps(File.ReadAllText(appsFile));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
@@ -189,21 +209,51 @@ public sealed class AppLibrary : BackgroundService
             if (_loaded && _snapshot.Problem is null) return null;
             return Publish(null, [], LibraryProblem.AppsUnreadable);
         }
+        return Build(version, configDir, assetsDir);
+    }
 
-        var assetsDir = Path.Combine(Path.GetDirectoryName(configDir) ?? configDir, "assets");
+    /// <summary>
+    /// Apollo's list can't be found. An update of Apollo or a sync that swaps the file takes it away for a moment, and an
+    /// empty list would clear the handheld's copy, so the last good one stays for <see cref="MissingHold"/>.
+    /// </summary>
+    private (LibrarySnapshot, Dictionary<string, string>)? Missing(LibraryProblem problem)
+    {
+        var now = _time.GetUtcNow();
+        _missingSince ??= now;
+        if (_loadedFrom is not null && now - _missingSince < MissingHold) return null;
+        return Publish(null, [], problem);
+    }
+
+    /// <summary>True when a box art file appeared, went or was replaced since the list was built. Checked now and then.</summary>
+    private bool ArtChanged(string configDir, string assetsDir)
+    {
+        var now = _time.GetUtcNow();
+        if (!_artStale && now - _artCheckedAt < ArtCheckInterval) return false;
+        _artStale = false;
+        _artCheckedAt = now;
+        return !_entries.Select(e => ArtFile(e, configDir, assetsDir)).SequenceEqual(_art);
+    }
+
+    private static FileVersion? ArtFile(AppEntry entry, string configDir, string assetsDir) =>
+        ResolveImage(entry.ImagePath, configDir, assetsDir) is { } path ? FileVersion.Of(path) : null;
+
+    /// <summary>The library from the entries last read, with the box art as it is on disk now.</summary>
+    private (LibrarySnapshot, Dictionary<string, string>) Build(FileVersion version, string configDir, string assetsDir)
+    {
         var covers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<FileVersion>();
-        var games = new List<LibraryGame>(entries.Count);
-        foreach (var entry in entries)
+        var games = new List<LibraryGame>(_entries.Count);
+        var art = new List<FileVersion?>(_entries.Count);
+        foreach (var entry in _entries)
         {
-            string? cover = null;
-            if (ResolveImage(entry.ImagePath, configDir, assetsDir) is { } imagePath && CoverHash(imagePath, seen) is { } hash)
-            {
-                cover = hash;
-                covers[hash] = imagePath;
-            }
+            var file = ArtFile(entry, configDir, assetsDir);
+            var cover = file is null ? null : CoverHash(ref file, seen);
+            if (cover is not null) covers[cover] = file!.Path;
+            art.Add(file);
             games.Add(new LibraryGame(entry.Id, entry.Name, entry.Uuid, entry.PlayniteId, cover, entry.Desktop));
         }
+        _art = art;
+        _artCheckedAt = _time.GetUtcNow();
         // Forget hashes of files no game uses any more.
         foreach (var stale in _hashes.Keys.Where(k => !seen.Contains(k)).ToList()) _hashes.Remove(stale);
         return Publish(version, games, null, covers);
@@ -218,22 +268,21 @@ public sealed class AppLibrary : BackgroundService
             covers ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
     }
 
-    private string? CoverHash(string path, HashSet<FileVersion> seen)
+    /// <summary>The image's hash, or null when it isn't one. A file that can't be read right now becomes null, so it is tried again.</summary>
+    private string? CoverHash(ref FileVersion? file, HashSet<FileVersion> seen)
     {
-        var version = FileVersion.Of(path);
-        if (version is null || version.Length == 0 || version.Length > MaxCoverBytes) return null;
-        seen.Add(version);
-        if (_hashes.TryGetValue(version, out var known)) return known;
+        if (file is null || file.Length == 0 || file.Length > MaxCoverBytes) return null;
+        seen.Add(file);
+        if (_hashes.TryGetValue(file, out var known)) return known;
         try
         {
-            var bytes = File.ReadAllBytes(path);
+            var bytes = File.ReadAllBytes(file.Path);
             if (ImageType(bytes) is null) return null;
-            var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-            _hashes[version] = hash;
-            return hash;
+            return _hashes[file] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            file = null;
             return null;
         }
     }

@@ -16,6 +16,13 @@ internal static partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetLastInputInfo(ref LastInputInfo info);
 
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AllowSetForegroundWindow(int processId);
+
+    /// <summary>Lets the copy in the tray put its window in front, which Windows only allows with the consent of the program just started.</summary>
+    public static void LetOthersComeToFront() => AllowSetForegroundWindow(-1);
+
     [LibraryImport("powrprof.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetSuspendState(

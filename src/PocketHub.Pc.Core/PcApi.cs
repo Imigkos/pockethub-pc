@@ -222,6 +222,21 @@ public static class PcApi
                 return;
             }
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, lifetime.ApplicationStopping);
+            // Removing the handheld in the window ends its line too; its next try is told to pair again.
+            var token = BearerToken(context);
+            void StopWhenRemoved(PcSettings _)
+            {
+                if (pairing.Authenticate(token) is not null) return;
+                try
+                {
+                    stop.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The line ended in the same moment.
+                }
+            }
+            settings.Changed += StopWhenRemoved;
             var json = context.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<JsonOptions>>().Value.SerializerOptions;
             context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
             context.Response.ContentType = "text/event-stream; charset=utf-8";
@@ -263,6 +278,10 @@ public static class PcApi
             {
                 // Connection dropped mid-write.
             }
+            finally
+            {
+                settings.Changed -= StopWhenRemoved;
+            }
         });
 
         // One-tap launch: Apollo starts the game now, at the handheld's stream size; the stream that follows resumes it.
@@ -295,7 +314,7 @@ public static class PcApi
             var process = result.Process is { } p ? new { name = p.Name, pid = p.Pid } : null;
             return result.Outcome switch
             {
-                KillOutcome.Killed or KillOutcome.ClosedByApollo => Results.Json(new { killed = result.Outcome == KillOutcome.Killed, apolloClosed = result.ApolloClosed, process }),
+                KillOutcome.Killed or KillOutcome.ClosedByApollo => Results.Json(new { killed = result.Outcome == KillOutcome.Killed, apolloClosed = result.ApolloClosed, process, message = result.Message }),
                 KillOutcome.NothingRunning => Error(StatusCodes.Status409Conflict, "nothing_running", result.Message ?? "Nothing is running on the PC."),
                 _ => Error(StatusCodes.Status502BadGateway, "kill_failed", result.Message ?? "PocketHub couldn't close the game."),
             };

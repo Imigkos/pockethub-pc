@@ -102,6 +102,8 @@ public sealed class SettingsStore
         DefaultIgnoreCondition = JsonIgnoreCondition.Never,
     };
 
+    private const string BackupSuffix = ".bak";
+
     private readonly string _path;
     private readonly object _gate = new();
     private PcSettings _current;
@@ -184,17 +186,50 @@ public sealed class SettingsStore
         }
         catch (JsonException)
         {
-            // Keep the broken file for inspection and start clean rather than refusing to run.
+            // A crash or power cut can leave an empty or half file. Keep it for inspection and go on with the copy of the
+            // last save, or start clean rather than refusing to run.
             File.Copy(path, path + ".broken", overwrite: true);
-            return new PcSettings();
+            return LoadBackup(path + BackupSuffix) ?? new PcSettings();
+        }
+    }
+
+    private static PcSettings? LoadBackup(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? JsonSerializer.Deserialize<PcSettings>(File.ReadAllText(path), Json) : null;
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 
     private void Save(PcSettings settings)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_path)!);
-        var temp = _path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(settings, Json));
-        File.Move(temp, _path, overwrite: true);
+        var json = JsonSerializer.SerializeToUtf8Bytes(settings, Json);
+        Write(_path, json);
+        try
+        {
+            // Second, so at least one of the two is whole at any moment.
+            Write(_path + BackupSuffix, json);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The settings themselves are saved.
+        }
+    }
+
+    /// <summary>Written in full, on the disk itself, before it takes the old file's place.</summary>
+    private static void Write(string path, byte[] content)
+    {
+        var temp = path + ".tmp";
+        using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            file.Write(content);
+            file.Flush(flushToDisk: true);
+        }
+        File.Move(temp, path, overwrite: true);
     }
 }

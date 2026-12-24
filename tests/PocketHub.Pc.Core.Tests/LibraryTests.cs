@@ -281,6 +281,69 @@ public sealed class LibraryApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_apps_file_that_is_gone_for_a_moment_keeps_the_library()
+    {
+        WriteApps(new { name = "Hades", uuid = "C5E1" });
+        await _http.SendAsync(Authed("/v1/library"));
+        File.Delete(Path.Combine(_config, "apps.json"));
+
+        var body = await (await _http.SendAsync(Authed("/v1/library"))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("problem").ValueKind);
+        Assert.Equal(1, body.GetProperty("games").GetArrayLength());
+
+        // Gone for good: say so.
+        _time.Advance(AppLibrary.MissingHold);
+        body = await (await _http.SendAsync(Authed("/v1/library"))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("apps_unreadable", body.GetProperty("problem").GetString());
+
+        WriteApps(new { name = "Hades", uuid = "C5E1" });
+        body = await (await _http.SendAsync(Authed("/v1/library"))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, body.GetProperty("games").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Box_art_that_arrives_or_changes_later_is_picked_up()
+    {
+        // Playnite's sync can list a game before it has written its box art, and replaces art without touching the list.
+        var art = Path.Combine(_dir, "hades.png");
+        WriteApps(new Dictionary<string, object> { ["name"] = "Hades", ["uuid"] = "C5E1", ["image-path"] = art });
+        Assert.Null(await CoverAsync());
+
+        File.WriteAllBytes(art, Png(7));
+        _time.Advance(AppLibrary.ArtCheckInterval);
+        Assert.Equal(Sha(Png(7)), await CoverAsync());
+
+        File.WriteAllBytes(art, [.. Png(8), 9]);
+        // Asking for the old art notices at once that the file is a different one now.
+        Assert.Equal(HttpStatusCode.NotFound, (await _http.SendAsync(Authed($"/v1/library/covers/{Sha(Png(7))}"))).StatusCode);
+        Assert.Equal(Sha([.. Png(8), 9]), await CoverAsync());
+
+        async Task<string?> CoverAsync()
+        {
+            var body = await (await _http.SendAsync(Authed("/v1/library"))).Content.ReadFromJsonAsync<JsonElement>();
+            return body.GetProperty("games")[0].GetProperty("cover").GetString();
+        }
+    }
+
+    [Fact]
+    public async Task Removing_a_handheld_ends_its_events()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var response = await _http.SendAsync(Authed("/v1/events"), HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(cts.Token));
+        await NextEventAsync(reader, cts.Token);
+
+        // Another change to the settings leaves it connected.
+        _settings.Update(s => s with { AutoSleep = s.AutoSleep with { IdleMinutes = 30 } });
+        _app.Services.GetRequiredService<PcSupervisor>().Stream.Apply(ApolloEvent.Start, new StreamGame("C5E1", "Hades"), "Pocket Max");
+        Assert.Equal("stream", (await NextEventAsync(reader, cts.Token)).Name);
+
+        _pairing.Revoke(_settings.Current.Devices[0].Id);
+        await Assert.ThrowsAsync<EndOfStreamException>(() => NextEventAsync(reader, cts.Token));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _http.SendAsync(Authed("/v1/events"))).StatusCode);
+    }
+
+    [Fact]
     public async Task Status_carries_the_library_revision()
     {
         WriteApps(new { name = "Hades", uuid = "C5E1" });
