@@ -41,7 +41,10 @@ internal sealed class FakeProcesses : IGameProcesses
 
     public List<GameProcess> All { get; } = [];
 
+    public double? Coverage { get; set; } = 1;
+
     public GameProcess? Foreground() => Front;
+    public double? ForegroundCoverage() => Coverage;
     public GameProcess? Find(int pid) => All.FirstOrDefault(p => p.Pid == pid);
     public bool IsAlive(GameProcess process) => Alive.Contains(process.Pid);
     public bool IsResponding(GameProcess process) => !Hung.Contains(process.Pid);
@@ -98,6 +101,83 @@ public class GameControlTests
         _games.Tick();
         Assert.Equal(LaunchPhase.Ready, _games.Launch!.State);
         Assert.Equal(42, _games.GameProcess!.Pid);
+    }
+
+    private void After(double seconds)
+    {
+        _time.Advance(TimeSpan.FromSeconds(seconds));
+        _games.Tick();
+    }
+
+    [Fact]
+    public void The_game_is_on_screen_once_its_window_has_filled_it_for_a_moment()
+    {
+        var shown = 0;
+        _games.GameShown += () => shown++;
+        Assert.Equal(GameScreen.None, _games.Screen);
+        _stream.Apply(ApolloEvent.Start, new StreamGame("UUID-1", "Hades"), "Pocket Max");
+        Assert.Equal(GameScreen.Starting, _games.Screen);
+
+        _processes.Front = Process(10, "explorer");
+        After(2);
+        // A splash window first, then the game, which leaves the screen once while it switches display mode.
+        _processes.Front = Process(42, "Hades");
+        _processes.Coverage = 0.2;
+        After(2);
+        _processes.Coverage = 1;
+        After(0.5);
+        _processes.Front = Process(10, "explorer");
+        After(1);
+        _processes.Front = Process(42, "Hades");
+        After(0.5);
+        After(1);
+        Assert.Equal(GameScreen.Starting, _games.Screen);
+        After(0.5);
+        Assert.Equal(GameScreen.Ready, _games.Screen);
+
+        // Leaving the game later doesn't bring the loading screen back.
+        _processes.Front = Process(10, "explorer");
+        After(2);
+        _stream.Apply(ApolloEvent.Pause, null, null);
+        _stream.Apply(ApolloEvent.Resume, null, "Pocket Max");
+        After(2);
+        Assert.Equal(GameScreen.Ready, _games.Screen);
+        Assert.Equal(1, shown);
+
+        // Another game starts over, even before the next check.
+        _stream.Apply(ApolloEvent.Start, new StreamGame("UUID-2", "Celeste"), "Pocket Max");
+        Assert.Equal(GameScreen.Starting, _games.Screen);
+        _stream.Apply(ApolloEvent.Stop, null, null);
+        Assert.Equal(GameScreen.None, _games.Screen);
+    }
+
+    [Theory]
+    [InlineData(0.4)]
+    [InlineData(null)]
+    public void A_window_that_stays_small_is_shown_after_a_while(double? coverage)
+    {
+        _stream.Apply(ApolloEvent.Start, new StreamGame("UUID-1", "Hades"), "Pocket Max");
+        _processes.Front = Process(42, "HadesLauncher");
+        _processes.Coverage = coverage;
+        After(1);
+        After(9);
+        Assert.Equal(GameScreen.Starting, _games.Screen);
+        After(1);
+        Assert.Equal(GameScreen.Ready, _games.Screen);
+    }
+
+    [Fact]
+    public void The_screen_is_never_held_back_for_longer_than_the_timeout_and_Desktop_not_at_all()
+    {
+        _stream.Apply(ApolloEvent.Start, new StreamGame("UUID-1", "Hades"), "Pocket Max");
+        After(59);
+        Assert.Equal(GameScreen.Starting, _games.Screen);
+        After(1);
+        Assert.Equal(GameScreen.Ready, _games.Screen);
+
+        _stream.Apply(ApolloEvent.Start, new StreamGame(null, "Desktop"), "Pocket Max");
+        After(2);
+        Assert.Equal(GameScreen.None, _games.Screen);
     }
 
     [Fact]

@@ -122,7 +122,8 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
     "active": true,
     "game": { "uuid": "<Apollo app UUID = Playnite game id>", "name": "Hades" },
     "client": "Pocket Max",
-    "since": "2026-12-15T09:12:03+00:00"
+    "since": "2026-12-15T09:12:03+00:00",
+    "screen": "ready"
   },
   "autoSleep": { "enabled": true, "idleMinutes": 20, "sleepAt": null, "waitingFor": null },
   "library": { "revision": "3f9c0a1b2c3d4e5f", "games": 214, "problem": null },
@@ -141,6 +142,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 - `apollo.service`: `missing`, `stopped`, `starting`, `running`, `stopping`, `other`.
 - `apollo.watchdog.health`: `ok`, `waiting`, `recovering`, `gave_up`, `missing`, `disabled`.
 - `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit (in Apollo, or on the PC when the Playnite add-on saw it stop).
+- `stream.screen` says whether the running game is on screen, so the handheld can keep its loading screen up until then: `starting` until the game's window has filled the screen for 1.5 s, then `ready` until another game starts. A smaller window counts after 10 s (a windowed game, or a launcher that wants an answer), and after 60 s it is `ready` whatever shows. `none` for Desktop or without a game. The `stream` event carries it too.
 - `autoSleep.sleepAt` is set while idle sleep is counting down. `autoSleep.waitingFor` is `download` while a download holds it off, else null.
 - `playnite.connected` is true while Playnite is open with the add-on. `running` lists every game Playnite runs, streamed or not. `games` is 0 until the add-on has reported once.
 - `launch` is the last launch from the handheld, null when there was none in the last two minutes: `starting` until the game's window shows (or 60 s pass), then `ready`; or `failed` with Apollo's `message`.

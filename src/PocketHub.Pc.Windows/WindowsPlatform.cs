@@ -185,6 +185,8 @@ internal sealed class WindowsGameProcesses : IGameProcesses
         return pid == 0 ? null : Find((int)pid);
     }
 
+    public double? ForegroundCoverage() => Native.Coverage(Native.GetForegroundWindow());
+
     public GameProcess? Find(int pid)
     {
         try
