@@ -56,12 +56,16 @@ public sealed record StatusApollo(bool Ready, ServiceState Service, string? Vers
 
 public sealed record StatusWatchdog(bool Enabled, WatchdogHealth Health, DateTimeOffset? LastRestartAt, int RestartsLastHour);
 
-/// <summary>Active is true while a client watches. Game stays set while it is paused on the PC.</summary>
-public sealed record StatusStream(bool Active, StreamGame? Game, string? Client, DateTimeOffset? Since)
+/// <summary>
+/// Active is true while a client watches. Game stays set while it is paused on the PC. Screen says whether the game is
+/// on screen yet.
+/// </summary>
+public sealed record StatusStream(bool Active, StreamGame? Game, string? Client, DateTimeOffset? Since, GameScreen Screen = GameScreen.None)
 {
     /// <summary>Apollo keeps an app "running" after its game was quit; the game is left out once Playnite saw it stop.</summary>
     public static StatusStream Of(StreamSnapshot stream, GameControl? games) =>
-        new(stream.Active, games?.GameEnded == true ? null : stream.Game, stream.Client, stream.Since);
+        new(stream.Active, games?.GameEnded == true ? null : stream.Game, stream.Client, stream.Since,
+            games?.Screen ?? GameScreen.None);
 }
 
 /// <summary>

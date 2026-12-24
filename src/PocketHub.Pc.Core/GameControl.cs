@@ -12,6 +12,17 @@ public enum LaunchPhase
     Failed,
 }
 
+/// <summary>What the stream shows of the running game, so the handheld knows when to lift its loading screen.</summary>
+public enum GameScreen
+{
+    /// <summary>No game is running, or it is Desktop.</summary>
+    None,
+    /// <summary>The game was started, but the screen still shows Windows, a launcher or a splash window.</summary>
+    Starting,
+    /// <summary>The game fills the screen, or it is time to show whatever is there. Stays until another game starts.</summary>
+    Ready,
+}
+
 /// <summary>The last launch the handheld asked for. Status shows it for a couple of minutes.</summary>
 public sealed record LaunchState(LaunchPhase State, string Uuid, string? Name, string? Message, DateTimeOffset Since);
 
@@ -32,6 +43,14 @@ public sealed record KillResult(KillOutcome Outcome, GameProcess? Process, bool 
 public sealed class GameControl : BackgroundService
 {
     public static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(2);
+    /// <summary>The check runs this often while a game is starting, so the handheld's loading screen lifts promptly.</summary>
+    public static readonly TimeSpan StartingTickInterval = TimeSpan.FromMilliseconds(500);
+    /// <summary>A window covering this much of its monitor counts as the game on screen.</summary>
+    public const double FullCoverage = 0.9;
+    /// <summary>How long the game must fill the screen first: some games flash a window before switching display mode.</summary>
+    public static readonly TimeSpan FullFor = TimeSpan.FromMilliseconds(1500);
+    /// <summary>A smaller window that stays this long is shown too: a windowed game, or a launcher that wants an answer.</summary>
+    public static readonly TimeSpan WindowedFor = TimeSpan.FromSeconds(10);
     /// <summary>How long a launch waits for the game's window before saying the stream can open anyway.</summary>
     public static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(60);
     /// <summary>How long status keeps showing a finished launch.</summary>
@@ -65,6 +84,11 @@ public sealed class GameControl : BackgroundService
     private LaunchState? _launch;
     private GameProcess? _game;
     private bool _ended;
+    private GameScreen _screen;
+    /// <summary>The game <see cref="_screen"/> is about, and since when it has had a window and filled the screen.</summary>
+    private (string Key, DateTimeOffset Since)? _screenOf;
+    private DateTimeOffset? _windowSince;
+    private DateTimeOffset? _fullSince;
 
     public GameControl(StreamTracker stream, TimeProvider time, ILogger<GameControl> log, IApolloControl? apollo = null, IGameProcesses? processes = null,
         PlayniteStore? playnite = null, AppLibrary? library = null, bool signedIn = true)
@@ -121,6 +145,44 @@ public sealed class GameControl : BackgroundService
 
     /// <summary>Raised when <see cref="GameEnded"/> changed.</summary>
     public event Action? GameEndedChanged;
+
+    /// <summary>Whether the running game is on screen yet.</summary>
+    public GameScreen Screen
+    {
+        get
+        {
+            var key = ScreenKey(_stream.Snapshot);
+            // A game that started since the last check has nothing on screen yet.
+            lock (_gate) return key is null ? GameScreen.None : key == _screenOf ? _screen : GameScreen.Starting;
+        }
+    }
+
+    /// <summary>Raised when a running game appeared on screen.</summary>
+    public event Action? GameShown;
+
+    private (string, DateTimeOffset)? ScreenKey(StreamSnapshot stream) =>
+        stream.Game is { } game && !IsDesktop(game) && !GameEnded ? (game.Uuid ?? game.Name, stream.GameSince ?? DateTimeOffset.MinValue) : null;
+
+    /// <summary>Follows the game onto the screen. True when it just got there.</summary>
+    private bool TrackScreen(StreamSnapshot stream, bool windowUp, bool full, DateTimeOffset now)
+    {
+        var key = ScreenKey(stream);
+        lock (_gate)
+        {
+            if (key != _screenOf)
+            {
+                _screenOf = key;
+                _screen = key is null ? GameScreen.None : GameScreen.Starting;
+                _windowSince = _fullSince = null;
+            }
+            if (_screen != GameScreen.Starting) return false;
+            _windowSince = windowUp ? _windowSince ?? now : null;
+            _fullSince = windowUp && full ? _fullSince ?? now : null;
+            var shown = now - _fullSince >= FullFor || now - _windowSince >= WindowedFor || now - key!.Value.Item2 >= ReadyTimeout;
+            if (shown) _screen = GameScreen.Ready;
+            return shown;
+        }
+    }
 
     private string? PlayniteId(StreamGame? game) =>
         _playnite is null || game?.Uuid is not { } uuid ? null : _library?.Find(uuid)?.PlayniteId ?? uuid;
@@ -236,6 +298,7 @@ public sealed class GameControl : BackgroundService
         var reported = _playnite?.RunningGame(PlayniteId(stream.Game ?? (launch is null ? null : new StreamGame(launch.Uuid, ""))));
         GameProcess? seen = null;
         var windowUp = false;
+        var full = false;
         if ((game is not null || starting) && _processes is not null)
         {
             var since = stream.GameSince ?? launch?.Since;
@@ -245,6 +308,7 @@ public sealed class GameControl : BackgroundService
                 if (front is not null && since is not null && IsGameCandidate(front, since.Value))
                 {
                     windowUp = true;
+                    full = _processes.ForegroundCoverage() >= FullCoverage;
                     seen = Pick(reported, front);
                 }
                 else if (reported is not null) seen = Pick(reported, null);
@@ -272,6 +336,8 @@ public sealed class GameControl : BackgroundService
                     _launch = current with { Name = name };
             }
         }
+
+        if (TrackScreen(stream, windowUp, full, now)) GameShown?.Invoke();
 
         var ended = GameEnded;
         if (ended == _ended) return;
@@ -345,6 +411,8 @@ public sealed class GameControl : BackgroundService
                 {
                     _log.LogError(e, "Game check failed");
                 }
+                var interval = Screen == GameScreen.Starting || Launch is { State: LaunchPhase.Starting } ? StartingTickInterval : TickInterval;
+                if (timer.Period != interval) timer.Period = interval;
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

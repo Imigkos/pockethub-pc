@@ -72,6 +72,49 @@ internal static partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool IsHungAppWindow(IntPtr window);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public uint Size;
+        public Rect Monitor;
+        public Rect Work;
+        public uint Flags;
+    }
+
+    private const uint MonitorDefaultToNearest = 2;
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetWindowRect(IntPtr window, out Rect rect);
+
+    /// <summary>How much of its monitor a window covers, 0 to 1. Null when Windows can't say.</summary>
+    public static double? Coverage(IntPtr window)
+    {
+        if (window == IntPtr.Zero || !GetWindowRect(window, out var rect)) return null;
+        var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromWindow(window, MonitorDefaultToNearest), ref info)) return null;
+        var screen = info.Monitor;
+        var area = (double)(screen.Right - screen.Left) * (screen.Bottom - screen.Top);
+        if (area <= 0) return null;
+        // A minimized window sits far off screen, so it covers nothing.
+        double width = Math.Min(rect.Right, screen.Right) - Math.Max(rect.Left, screen.Left);
+        double height = Math.Min(rect.Bottom, screen.Bottom) - Math.Max(rect.Top, screen.Top);
+        return width <= 0 || height <= 0 ? 0 : width * height / area;
+    }
+
     /// <summary>Time since the last input in this session (keyboard, mouse, and Apollo's virtual input).</summary>
     public static TimeSpan IdleTime()
     {
