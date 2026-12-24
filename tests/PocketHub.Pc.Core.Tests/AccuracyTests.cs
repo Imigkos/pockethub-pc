@@ -145,8 +145,15 @@ public sealed class IdleSleepTests : IDisposable
     private sealed class SleepyPower : IPowerControl
     {
         public int Sleeps;
+        public bool Refuses;
         public TimeSpan Total;
-        public void Sleep() => Sleeps++;
+
+        public void Sleep()
+        {
+            Sleeps++;
+            if (Refuses) throw new InvalidOperationException("A driver said no");
+        }
+
         public TimeSpan? TotalSleep => Total;
     }
 
@@ -297,6 +304,57 @@ public sealed class IdleSleepTests : IDisposable
         await PassAsync(TimeSpan.FromMinutes(2));
         _supervisor.RequestSleep(SleepReason.Handheld);
         _time.Advance(PcSupervisor.SleepDelay);
+        Assert.Equal(1, _power.Sleeps);
+    }
+
+    [Fact]
+    public async Task Warns_once_although_windows_reports_idle_time_in_coarse_steps()
+    {
+        var warnings = 0;
+        _supervisor.IdleSleepWarning += _ => warnings++;
+        _stream.Apply(ApolloEvent.Stop, null, null);
+        // Someone touched the PC after the stream, so the countdown follows the input clock, which only moves every ~15 ms.
+        _activity.IdleTime = TimeSpan.Zero;
+        for (var i = 0; i < 59; i++)
+        {
+            await PassAsync(PcSupervisor.TickInterval);
+            _activity.IdleTime += TimeSpan.FromMilliseconds(i % 2 == 0 ? 15 : -15);
+        }
+        Assert.Equal(IdleSleepDecision.Warn, _supervisor.IdleSleep.Decision);
+        Assert.Equal(1, warnings);
+
+        // Touched again: a new countdown gets its own warning.
+        _activity.IdleTime = TimeSpan.Zero;
+        await PassAsync(TimeSpan.FromMinutes(19.7));
+        Assert.Equal(2, warnings);
+    }
+
+    [Fact]
+    public async Task Says_so_and_tries_again_later_when_windows_refuses_to_sleep()
+    {
+        SleepReason? failed = null;
+        _supervisor.SleepFailed += reason => failed = reason;
+        _power.Refuses = true;
+        _stream.Apply(ApolloEvent.Stop, null, null);
+        await PassAsync(TimeSpan.FromMinutes(21));
+        Assert.Equal(1, _power.Sleeps);
+        Assert.Equal(SleepReason.Idle, failed);
+
+        _power.Refuses = false;
+        await PassAsync(TimeSpan.FromMinutes(21));
+        Assert.Equal(2, _power.Sleeps);
+    }
+
+    [Fact]
+    public async Task A_refused_sleep_someone_asked_for_is_not_repeated()
+    {
+        SleepReason? failed = null;
+        _supervisor.SleepFailed += reason => failed = reason;
+        _power.Refuses = true;
+        _supervisor.RequestSleep(SleepReason.Handheld);
+        _time.Advance(PcSupervisor.SleepDelay);
+        Assert.Equal(SleepReason.Handheld, failed);
+        await PassAsync(TimeSpan.FromHours(1));
         Assert.Equal(1, _power.Sleeps);
     }
 }

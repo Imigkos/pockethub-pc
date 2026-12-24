@@ -18,6 +18,8 @@ internal sealed class AppController : IDisposable
     private readonly System.Threading.Timer _updateTimer;
     private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(12);
     private WebApplication? _host;
+    private GameControl? _games;
+    private bool? _startsWithWindows;
     private (int Port, bool Sol, int SolPort) _hostShape;
 
     public AppController(FileLog log, SynchronizationContext ui)
@@ -194,6 +196,8 @@ internal sealed class AppController : IDisposable
     public WindowsApolloService Apollo { get; }
     public ApolloWebClient ApolloWeb { get; }
     public PcSupervisor? Supervisor { get; private set; }
+    /// <summary>What streams, as the handheld is told: a game that was quit on the PC no longer counts. Null while the host isn't running.</summary>
+    public StatusStream? Stream => Supervisor is { } supervisor ? StatusStream.Of(supervisor.Stream.Snapshot, _games) : null;
     public PlayniteStore? Playnite { get; private set; }
     /// <summary>The game library the handhelds browse, for the window's box art. Null while the host isn't running.</summary>
     public AppLibrary? Library { get; private set; }
@@ -219,6 +223,12 @@ internal sealed class AppController : IDisposable
         if (!apollo.HasWebLogin) return null;
         return WebPassword.Unprotect(apollo.WebPasswordProtected) is { } password ? new ApolloWebLogin(apollo.WebUser, password) : null;
     }
+
+    /// <summary>
+    /// True when a login is saved that this Windows account can't read, as after importing another PC's settings.
+    /// To the handheld that is the same as no login.
+    /// </summary>
+    public bool ApolloLoginUnreadable => Settings.Current.Apollo.HasWebLogin && SavedWebLogin() is null;
 
     /// <summary>Signs in to Apollo with [user] and [password] and saves them when Apollo accepts. Returns an error or null.</summary>
     public async Task<string?> SaveApolloLoginAsync(string user, string password)
@@ -316,11 +326,14 @@ internal sealed class AppController : IDisposable
                     ? "Apollo was stopped, so PocketHub started it again."
                     : "Apollo stopped answering, so PocketHub restarted it.", false));
             supervisor.Sleeping += reason => Log.Info($"Sleeping, asked by {reason}");
+            supervisor.SleepFailed += _ => OnUi(() => Notify?.Invoke(
+                "The PC didn't go to sleep", "Windows refused. Another program may be keeping it awake; the log has the reason.", false));
             supervisor.IdleSleepCancelled += by =>
             {
                 if (by == IdleSleepCanceller.Handheld)
                     OnUi(() => Notify?.Invoke("Staying awake", "Your handheld stopped the sleep. The PC stays on until after the next stream.", false));
             };
+            _games = host.Services.GetRequiredService<GameControl>();
             Supervisor = supervisor;
             Library = host.Services.GetRequiredService<AppLibrary>();
             Playnite = host.Services.GetRequiredService<PlayniteStore>();
@@ -336,6 +349,7 @@ internal sealed class AppController : IDisposable
             Log.Write("error", "host", e.ToString());
             _host = null;
             Supervisor = null;
+            _games = null;
             Library = null;
             Playnite = null;
             var ports = settings.SolCompat.Enabled ? $"{settings.Port} or {settings.SolCompat.Port}" : settings.Port.ToString();
@@ -349,6 +363,7 @@ internal sealed class AppController : IDisposable
         var host = _host;
         _host = null;
         Supervisor = null;
+        _games = null;
         Library = null;
         Playnite = null;
         if (host is null) return;
@@ -395,28 +410,6 @@ internal sealed class AppController : IDisposable
 
     // ---------- Status ----------
 
-    public string ApolloText()
-    {
-        if (Supervisor is null) return HostError ?? "Not running";
-        var apollo = Supervisor.Watchdog.Status;
-        return apollo.Health switch
-        {
-            WatchdogHealth.Missing => "Not installed (no ApolloService found)",
-            _ when apollo.ApolloReady => $"Ready (Apollo {apollo.ServerInfo?.AppVersion})",
-            WatchdogHealth.Recovering => "Restarting…",
-            WatchdogHealth.GaveUp => "Not answering. Restarted 3 times this hour, waiting.",
-            _ => "Not answering yet",
-        };
-    }
-
-    public string StreamText()
-    {
-        if (Supervisor is null) return "";
-        var stream = Supervisor.Stream.Snapshot;
-        if (stream.Active) return $"Streaming {stream.Game?.Name ?? "a game"}{(stream.Client is { } c ? $" to {c}" : "")}";
-        return stream.Game is { } paused ? $"{paused.Name} is paused, nobody is watching" : "No stream";
-    }
-
     public string AutoSleepText()
     {
         var settings = Settings.Current.AutoSleep;
@@ -436,7 +429,11 @@ internal sealed class AppController : IDisposable
 
     public void SleepNow() => Supervisor?.RequestSleep(SleepReason.Tray);
 
-    public bool StartsWithWindows() => WindowsSetup.TaskExists();
+    /// <summary>Whether the logon task exists. Asking Windows starts a program, so the answer is kept until something may have changed it.</summary>
+    public bool StartsWithWindows() => _startsWithWindows ??= WindowsSetup.TaskExists();
+
+    /// <summary>Has the next <see cref="StartsWithWindows"/> ask Windows again.</summary>
+    public void RecheckStartsWithWindows() => _startsWithWindows = null;
 
     /// <summary>Creates the logon and boot tasks and the firewall rule (one UAC prompt). Returns an error message or null.</summary>
     public string? EnableStartWithWindows()
@@ -445,6 +442,7 @@ internal sealed class AppController : IDisposable
         var result = WindowsSetup.IsElevated
             ? WindowsSetup.SetupCommand(SetupArgs(Settings.Current), Log.Info) == 0
             : WindowsSetup.RunElevatedSetup(Settings.Current);
+        RecheckStartsWithWindows();
         Log.Info($"Start with Windows setup: {(result ? "done" : "failed or cancelled")}");
         return result ? null : "Setup didn't finish. Windows asked for permission and it wasn't given, or setup failed (see the log).";
     }
@@ -452,6 +450,7 @@ internal sealed class AppController : IDisposable
     public string? DisableStartWithWindows()
     {
         var ok = WindowsSetup.IsElevated ? WindowsSetup.RemoveTask() : WindowsSetup.RunElevated("--remove-task");
+        RecheckStartsWithWindows();
         Log.Info($"Remove Start with Windows: {ok}");
         return ok ? null : "Couldn't remove the logon task (see the log).";
     }

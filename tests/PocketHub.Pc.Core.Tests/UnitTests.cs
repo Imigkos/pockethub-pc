@@ -138,9 +138,45 @@ public class PairingTests : IDisposable
     public void Broken_settings_file_is_kept_aside()
     {
         File.WriteAllText(_settings.Path, "{ not json");
+        File.Delete(_settings.Path + ".bak");
         var reloaded = new SettingsStore(_settings.Path);
         Assert.Empty(reloaded.Current.Devices);
         Assert.True(File.Exists(_settings.Path + ".broken"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\0\0\0\0")]
+    [InlineData("{ \"port\": 47880, ")]
+    public void A_power_cut_during_a_save_keeps_pairings_and_secrets(string leftBehind)
+    {
+        var paired = _pairing.TryPair(_pairing.StartCode(), "Pocket Max");
+        File.WriteAllText(_settings.Path, leftBehind);
+
+        var reloaded = new SettingsStore(_settings.Path);
+        Assert.Equal(paired.Device!.Id, Assert.Single(reloaded.Current.Devices).Id);
+        Assert.Equal(_settings.Current.HookSecret, reloaded.Current.HookSecret);
+        Assert.True(File.Exists(_settings.Path + ".broken"));
+        // The good copy is in place again, so the next start doesn't depend on the backup.
+        File.Delete(_settings.Path + ".bak");
+        Assert.Single(new SettingsStore(_settings.Path).Current.Devices);
+    }
+
+    [Fact]
+    public void Says_why_the_pairing_code_closed()
+    {
+        Assert.Equal(PairingWindow.Closed, _pairing.Window);
+        var code = _pairing.StartCode();
+        Assert.Equal(PairingWindow.Open, _pairing.Window);
+        for (var i = 0; i < Pairing.MaxAttempts; i++) _pairing.TryPair(code == "000000" ? "111111" : "000000", null);
+        Assert.Equal(PairingWindow.TooManyWrongCodes, _pairing.Window);
+
+        _pairing.StartCode();
+        _time.Advance(Pairing.CodeLifetime);
+        Assert.Equal(PairingWindow.Expired, _pairing.Window);
+
+        _pairing.TryPair(_pairing.StartCode(), null);
+        Assert.Equal(PairingWindow.Closed, _pairing.Window);
     }
 }
 
@@ -339,4 +375,31 @@ public class SettingsBackupTests
     [InlineData("{\"schema\":1,\"port\":0}")]
     public void Rejects_files_that_are_not_backups(string json) =>
         Assert.Throws<InvalidDataException>(() => PocketHub.Pc.SettingsStore.ParseBackup(json));
+}
+
+public class ApolloProblemTests
+{
+    [Theory]
+    [InlineData(WatchdogHealth.Waiting, ServiceState.Running, "Apollo isn't answering yet", false)]
+    [InlineData(WatchdogHealth.Waiting, ServiceState.Starting, "Apollo is starting", true)]
+    [InlineData(WatchdogHealth.Waiting, ServiceState.Stopped, "Apollo is stopped", false)]
+    [InlineData(WatchdogHealth.Disabled, ServiceState.Stopped, "Apollo is stopped", false)]
+    [InlineData(WatchdogHealth.Disabled, ServiceState.Running, "Apollo isn't answering", false)]
+    [InlineData(WatchdogHealth.Recovering, ServiceState.Starting, "Apollo is restarting", true)]
+    [InlineData(WatchdogHealth.GaveUp, ServiceState.Running, "Apollo keeps failing", false)]
+    [InlineData(WatchdogHealth.Missing, ServiceState.Missing, "Apollo isn't installed", false)]
+    public void Says_what_is_wrong_with_apollo(WatchdogHealth health, ServiceState service, string headline, bool passing)
+    {
+        var problem = ApolloProblem.Of(new WatchdogStatus(health, false, null, service, null, 0));
+        Assert.Equal((headline, passing), (problem.Headline, problem.Passing));
+        // The tray adds its own name in front, and Windows cuts a tip at 63 characters.
+        Assert.True(("PocketHub PC: " + problem.Headline).Length <= 63);
+    }
+
+    [Fact]
+    public void Does_not_promise_a_restart_when_restarting_is_off()
+    {
+        foreach (var service in new[] { ServiceState.Stopped, ServiceState.Running, ServiceState.Other })
+            Assert.DoesNotContain("PocketHub restarts it", ApolloProblem.Of(new WatchdogStatus(WatchdogHealth.Disabled, false, null, service, null, 0)).Detail);
+    }
 }

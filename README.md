@@ -19,9 +19,9 @@ It only answers on LAN, link-local and Tailscale addresses, and everything excep
 2. Run `PocketHubPc.exe`. The PocketHub PC window opens.
 3. Tick **Start with Windows**. Windows asks for permission once. This adds a logon task that starts PocketHub PC as administrator (so it can restart Apollo), in the tray, without asking again, a boot task that runs it before you sign in, and a firewall rule for LAN and Tailscale. Then click **Restart as administrator** (or sign out and in).
 4. Click **Connect to Apollo**. PocketHub adds its commands to Apollo's *global prep* and *state* commands (keeping yours, with a backup of `sunshine.conf`) and restarts Apollo. From then on Apollo tells PocketHub when a stream starts, pauses, resumes and stops.
-5. Choose **Pair a handheld…** and enter the code on the handheld.
-
-6. Optional, with Playnite: click **Add to Playnite**, then restart Playnite. See [Playnite](#playnite).
+5. Click **Pair a handheld** and enter the code on the handheld.
+6. Optional, for one-tap launch and force close: click **Add login** in the Apollo card. See [One-tap launch and force close](#one-tap-launch-and-force-close).
+7. Optional, with Playnite: click **Add to Playnite**, then restart Playnite. See [Playnite](#playnite).
 
 If you move the folder, choose **Start with Windows** and **Connect to Apollo** again.
 
@@ -37,16 +37,15 @@ UpSnap's Sleep button calls `http://<PC>:<port>/sleep?format=JSON`. PocketHub ca
 
 | Part | What it shows or does |
 | --- | --- |
-| Status | Apollo ready or not, what's streaming, when idle sleep will happen, and whether the app runs as administrator. |
-| Handhelds | Paired handhelds. **Pair a handheld…** shows a 6-digit code for 5 minutes plus the PC's LAN and Tailscale addresses; **Remove** revokes a token. |
-| Sleep after a stream ends | Never, or after 10, 20 (default), 30 or 60 idle minutes. |
-| Restart Apollo if it stops answering | On by default. |
-| Start with Windows | Logon task, as administrator, opens in the tray, no UAC prompt. Also a boot task for the time [before you sign in](#before-you-sign-in). |
-| Connect to Apollo | Adds the stream start/stop hook to Apollo. |
+| Top | What the PC is doing, with the game's box art: ready, streaming, a paused game, or what is wrong with Apollo. Below it, when idle sleep will happen. **Sleep now** sleeps the PC; **Keep awake** shows while idle sleep counts down, and clicking the "sleeps in a minute" notification does the same. |
+| Handhelds | Paired handhelds. **Pair a handheld** shows a 6-digit code for 5 minutes plus the PC's LAN and Tailscale addresses; **Remove** revokes a token and disconnects that handheld. |
+| Sleep | After a stream ends: never, or after 10, 20 (default), 30 or 60 idle minutes. Also **Answer UpSnap's Sleep button**. |
+| Apollo | **Connect to Apollo** adds the stream start/stop hook. **Add login** saves [Apollo's web login](#one-tap-launch-and-force-close). **Restart Apollo if it stops answering** is on by default. **Start with Windows** adds a logon task (as administrator, in the tray, no UAC prompt) and a boot task for the time [before you sign in](#before-you-sign-in). |
 | Playnite | **Add to Playnite** installs the add-on; afterwards the line says whether Playnite is open and reporting. |
-| Keep awake, Sleep now, Open log | **Keep awake** shows while idle sleep counts down; clicking the "sleeps in a minute" notification does the same. |
+| Updates | hserver's bridge address and read token. Once saved, the card folds into the line at the bottom right. |
+| Bottom | Open the log or Apollo's web settings, and export or import the settings. |
 
-The tray icon: left-click opens the window; right-click for Open, Sleep now and Quit.
+The tray icon: left-click opens the window; right-click for Open, Sleep now and Quit. It carries a lime dot while a stream runs and a salmon one when something needs a look: Apollo doesn't answer, PocketHub can't listen, or the PC sleeps within a minute. Starting PocketHub PC again while it runs in the tray opens its window.
 
 ### Before you sign in
 
@@ -101,7 +100,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 | `GET /v1/speedtest?mb=16` | `Bearer <token>` | 1 to 64 MiB of filler (default 16) for the handheld to time; `400` outside that range. The same contract as the home server's bridge |
 | `GET /v1/connection` | `Bearer <token>` | How the caller reaches this PC, see below |
 | `POST /v1/games/launch` `{"uuid","width","height","fps","hdr","replace"}` | `Bearer <token>` | `202 {"accepted":true,"state":"starting"}`; `200 {…,"alreadyRunning":true}` when that game already runs; `409 game_running` (with `running`) when another game runs and `replace` isn't true; `409 sign_in_needed` at the Windows sign-in screen; `409 apollo_login_missing` / `apollo_login_rejected`; `503 apollo_unreachable`; `502 apollo_refused` with Apollo's message |
-| `POST /v1/games/kill` | `Bearer <token>` | `200 {"killed","apolloClosed","process":{"name","pid"}}`; `409 nothing_running`; `502 kill_failed` |
+| `POST /v1/games/kill` | `Bearer <token>` | `200 {"killed","apolloClosed","process":{"name","pid"},"message"}`; `message` says what didn't work when only one of the two did, else null; `409 nothing_running`; `502 kill_failed` |
 
 `GET /v1/status`, schema 1 (fields are only ever added):
 
@@ -144,11 +143,13 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 - `stream.active` is false while paused; `stream.game` stays set while the game is paused on the PC, and is null once it was quit (in Apollo, or on the PC when the Playnite add-on saw it stop).
 - `autoSleep.sleepAt` is set while idle sleep is counting down. `autoSleep.waitingFor` is `download` while a download holds it off, else null.
 - `playnite.connected` is true while Playnite is open with the add-on. `running` lists every game Playnite runs, streamed or not. `games` is 0 until the add-on has reported once.
+- `launch` is the last launch from the handheld, null when there was none in the last two minutes: `starting` until the game's window shows (or 60 s pass), then `ready`; or `failed` with Apollo's `message`.
+- `gameProcess` is the process **Force close** ends: the one Playnite reports with the add-on, else the process behind the foreground window since the game started (never a window that was open before it, nor Windows, Playnite, Apollo or a store launcher). `responding` is false while Windows shows it as "Not responding". Null when unknown, and always for Desktop.
 - `library.revision` changes whenever `/v1/library` would answer differently.
 
 ### Library
 
-`GET /v1/library` serves Apollo's app list straight from its `apps.json` (the file `file_apps` in `sunshine.conf` names, by default `config\apps.json`), which Playnite's Apollo sync fills. The handheld no longer needs to be paired with Apollo, or the PC streaming, to see new games. The file is re-read within 5 seconds of a change.
+`GET /v1/library` serves Apollo's app list straight from its `apps.json` (the file `file_apps` in `sunshine.conf` names, by default `config\apps.json`), which Playnite's Apollo sync fills. The handheld no longer needs to be paired with Apollo, or the PC streaming, to see new games. The file is re-read within 5 seconds of a change, and box art that arrives or changes later is picked up within 30.
 
 ```json
 {
@@ -170,7 +171,7 @@ Base: `http://<PC LAN or Tailscale IP>:47880`. JSON, camelCase. Enum values are 
 - `playniteId` is read from a `playnite://play/<id>` (or `playnite://playnite/start/<id>`) link in the app's command, when there is one.
 - `cover` is the SHA-256 of the image file Apollo's `image-path` points to (absolute, or relative to Apollo's `assets` folder). Apollo's `box.png` placeholder counts as no cover. Fetch it from `/v1/library/covers/<cover>`; the same hash always means the same bytes.
 - `playnite` is what the Playnite add-on last said about the game; null (as for Desktop above) without the add-on or for a game Playnite doesn't have.
-- `problem`: `null`, `apollo_not_found` (no Apollo config folder) or `apps_unreadable` (no `apps.json`). The list is then empty. While Playnite is rewriting the file, the last good list is kept.
+- `problem`: `null`, `apollo_not_found` (no Apollo config folder) or `apps_unreadable` (no `apps.json`). The list is then empty, so keep the one you have. While Playnite is rewriting the file, or for 2 minutes when it is gone, the last good list is kept.
 - At most 5,000 games, names at most 200 characters, entries without a name skipped.
 
 ### Events
@@ -194,8 +195,7 @@ data: {"revision":"3f9c0a1b2c3d4e5f","games":214}
 - `stream` is sent on every Apollo start, pause, resume and stop, and when Playnite saw the game stop; its data is `status.stream`.
 - `library` is sent when the revision changes; fetch `/v1/library` then.
 - A `: ping` comment comes every 20 seconds. If nothing arrives for about 45 seconds, reconnect. After a reconnect, `hello` brings everything up to date, so no event is lost for good.
-- `launch` is the last launch from the handheld, null when there was none in the last two minutes: `starting` until the game's window shows (or 60 s pass), then `ready`; or `failed` with Apollo's `message`.
-- `gameProcess` is the process **Force close** ends: the one Playnite reports with the add-on, else the process behind the foreground window since the game started (never a window that was open before it, nor Windows, Playnite, Apollo or a store launcher). `responding` is false while Windows shows it as "Not responding". Null when unknown, and always for Desktop.
+- The connection ends when the handheld is removed from the PC; the next request answers `401`.
 
 ### Connection check
 
@@ -217,7 +217,7 @@ Tailscale starts every connection relayed and upgrades it to direct when it can,
 
 ### One-tap launch and force close
 
-These need Apollo's web login: click **Apollo web login** in the window and enter the user name and password of Apollo's web page. PocketHub checks them with Apollo and keeps the password encrypted for your Windows user.
+These need Apollo's web login: click **Add login** in the window's Apollo card and enter the user name and password of Apollo's web page. PocketHub checks them with Apollo and keeps the password encrypted for your Windows user.
 
 - **Launch** asks Apollo itself to start the app (Apollo's `POST /api/apps/launch` on this PC) on a virtual display at the handheld's stream size, so the game is already loading while the handheld connects, and the stream that follows resumes it instead of starting it again. Until a client connects, the game counts as paused, so idle sleep still applies if no stream follows.
 - **Force close** ends the game's process and its children, then asks Apollo to close the app (`POST /api/apps/close`) so the next launch starts clean. Either part alone is enough.
@@ -233,7 +233,7 @@ Each release carries the zip, `PocketHubPc.exe` and `release.json` (`schemaVersi
 
 ## Files
 
-- Settings: `%LOCALAPPDATA%\PocketHub\PC\settings.json` (handheld tokens are stored as SHA-256 hashes only).
+- Settings: `%LOCALAPPDATA%\PocketHub\PC\settings.json` (handheld tokens are stored as SHA-256 hashes only), with a second copy in `settings.json.bak` in case the PC loses power during a save.
 - What Playnite last reported: `%LOCALAPPDATA%\PocketHub\PC\playnite-library.json`.
 - Stream memory: `stream-state.json` and `missed-apollo-events.jsonl` in the same folder.
 - Log: `%LOCALAPPDATA%\PocketHub\PC\pockethub-pc.log`.

@@ -44,7 +44,9 @@ internal static class Program
         if (command == WindowsSetup.BeforeSignInArgument)
             return BeforeSignIn.Run(log);
 
-        using var single = TryOwnSingleInstance();
+        // Read first, so a request meant for the copy before this one doesn't stay behind.
+        var showWindow = WindowsSetup.TakeShowWindowMarker() || !args.Contains(WindowsSetup.MinimizedArgument);
+        using var single = TryOwnSingleInstance(askToShow: showWindow);
         if (single is null) return 0;
 
         ApplicationConfiguration.Initialize();
@@ -57,8 +59,8 @@ internal static class Program
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => log.Write("error", "app", e.ExceptionObject.ToString() ?? "");
 
-        var minimized = args.Contains(WindowsSetup.MinimizedArgument) && !WindowsSetup.TakeShowWindowMarker();
-        var app = new TrayApp(log, minimized);
+        WindowsSetup.TakeShowWindowMarker(); // The one this copy left while it waited, if the copy before it was quitting.
+        var app = new TrayApp(log, startMinimized: !showWindow);
         Application.Run(app);
         log.Info("Quitting");
         ShutDown(app, log);
@@ -93,9 +95,10 @@ internal static class Program
 
     /// <summary>
     /// One tray app per user session. Waits a few seconds for a copy that is handing over (for example to the
-    /// elevated copy that Start with Windows launches). Returns null when another copy keeps running.
+    /// elevated copy that Start with Windows launches). Returns null when another copy keeps running; with
+    /// <paramref name="askToShow"/> that copy shows its window, so starting the app again never seems to do nothing.
     /// </summary>
-    private static Mutex? TryOwnSingleInstance()
+    private static Mutex? TryOwnSingleInstance(bool askToShow)
     {
         Mutex mutex;
         try
@@ -104,10 +107,13 @@ internal static class Program
         }
         catch (UnauthorizedAccessException)
         {
+            if (askToShow) WindowsSetup.AskToShowWindow();
             return null; // An elevated copy owns it.
         }
         try
         {
+            if (mutex.WaitOne(TimeSpan.Zero)) return mutex;
+            if (askToShow) WindowsSetup.AskToShowWindow();
             if (mutex.WaitOne(TimeSpan.FromSeconds(10))) return mutex;
         }
         catch (AbandonedMutexException)

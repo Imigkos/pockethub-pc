@@ -123,6 +123,12 @@ jobs:
           Start-Sleep -Seconds 5
           $left = Copies
           if ($left.Count -ne 1 -or $left[0].Id -ne $tray.Id) { Fail 'the early copy did not step aside' }
+
+          # Starting the app again shows the window of the copy in the tray, then steps aside.
+          if ((Get-Process -Id $tray.Id).MainWindowHandle -ne 0) { Fail 'the tray app shows a window already' }
+          $second = Start-Process $exe -PassThru
+          Wait-Until 'the tray app shows its window' { (Get-Process -Id $tray.Id).MainWindowHandle -ne 0 }
+          Wait-Until 'the second copy quits' { $second.HasExited }
           Stop-Process -Id $tray.Id -Force
 
           $remove = Start-Process $exe -ArgumentList '--remove-task' -Wait -PassThru

@@ -29,7 +29,7 @@ internal sealed class MainForm : Form
     private readonly Label _apolloHook = Theme.Text();
     private readonly StatusDot _apolloLoginDot = new();
     private readonly Label _apolloLogin = Theme.Text();
-    private readonly PillButton _apolloLoginButton = new("Apollo web login");
+    private readonly PillButton _apolloLoginButton = new("Add login");
     private readonly PillButton _connectApollo = new("Connect to Apollo", primary: true);
     private readonly StatusDot _playniteDot = new();
     private readonly Label _playnite = Theme.Text();
@@ -60,6 +60,7 @@ internal sealed class MainForm : Form
     private Card? _updatesCard;
     private bool _showUpdatesCard = true;
     private bool _editingUpdates;
+    private IReadOnlyList<PairedDevice>? _shownDevices;
 
     private string? _artCover;
     private int _artRequest;
@@ -135,6 +136,7 @@ internal sealed class MainForm : Form
     public void ShowFromTray()
     {
         Show();
+        _app.RecheckStartsWithWindows();
         RefreshAll();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Activate();
@@ -246,7 +248,7 @@ internal sealed class MainForm : Form
         content.Controls.Add(Indented(_solDetails));
         content.Controls.Add(Indented(_copyPassword));
         _sol.CheckedChanged += (_, _) => Change(() => ShowError(_app.SetSolCompat(_sol.Checked)));
-        _copyPassword.Click += (_, _) => Clipboard.SetText(_app.Settings.Current.SolCompat.Password);
+        _copyPassword.Click += async (_, _) => await CopyPasswordAsync();
         return content;
     }
 
@@ -512,13 +514,7 @@ internal sealed class MainForm : Form
             _solDetails.Text = $"In UpSnap: Sleep-On-LAN port {settings.SolCompat.Port}, authorization on, user \"{settings.SolCompat.User}\"";
             _solDetails.Visible = _copyPassword.Visible = settings.SolCompat.Enabled;
 
-            _devices.Controls.Clear();
-            if (_handheldsCard is not null)
-                _handheldsCard.Badge = settings.Devices.Count switch { 0 => "", 1 => "1 paired", var n => $"{n} paired" };
-            if (settings.Devices.Count == 0)
-                _devices.Controls.Add(Theme.Text("No handheld yet. Pair one to sleep, wake and launch games on this PC from it.", color: Theme.Muted));
-            foreach (var device in settings.Devices)
-                _devices.Controls.Add(DeviceRow(device));
+            ShowDevices(settings.Devices);
 
             if (!_bridgeUrl.Focused) _bridgeUrl.Text = settings.Update.BridgeUrl;
             if (!_readToken.Focused) _readToken.Text = settings.Update.ReadToken;
@@ -529,11 +525,12 @@ internal sealed class MainForm : Form
             _apolloHookDot.DotColor = hooked ? Theme.Secondary : Theme.Warning;
             _connectApollo.Visible = !hooked;
             var login = settings.Apollo.HasWebLogin;
-            _apolloLogin.Text = login
-                ? $"The handheld can start and force close games (Apollo login \"{settings.Apollo.WebUser}\")."
+            var unreadable = login && _app.ApolloLoginUnreadable;
+            _apolloLogin.Text = unreadable ? "The saved Apollo login came from another PC or Windows account. Add it again to start and force close games."
+                : login ? $"The handheld can start and force close games (Apollo login \"{settings.Apollo.WebUser}\")."
                 : "Save Apollo's web login so the handheld can start and force close games.";
-            _apolloLoginDot.DotColor = login ? Theme.Secondary : Theme.Raised;
-            _apolloLoginButton.Text = login ? "Change" : "Add login";
+            _apolloLoginDot.DotColor = unreadable ? Theme.Warning : login ? Theme.Secondary : Theme.Raised;
+            _apolloLoginButton.Text = login && !unreadable ? "Change" : "Add login";
         }
         finally
         {
@@ -542,6 +539,21 @@ internal sealed class MainForm : Form
         }
         RefreshStatus();
         EqualizeCards();
+    }
+
+    /// <summary>One row per handheld, built again only when the list changed.</summary>
+    private void ShowDevices(IReadOnlyList<PairedDevice> devices)
+    {
+        if (_shownDevices is not null && _shownDevices.SequenceEqual(devices)) return;
+        _shownDevices = devices;
+        // Clearing the panel alone would keep every old row's window handles until the app quits.
+        foreach (var row in _devices.Controls.Cast<Control>().ToList()) row.Dispose();
+        if (_handheldsCard is not null)
+            _handheldsCard.Badge = devices.Count switch { 0 => "", 1 => "1 paired", var n => $"{n} paired" };
+        if (devices.Count == 0)
+            _devices.Controls.Add(Theme.Text("No handheld yet. Pair one to sleep, wake and launch games on this PC from it.", color: Theme.Muted));
+        foreach (var device in devices)
+            _devices.Controls.Add(DeviceRow(device));
     }
 
     private Control DeviceRow(PairedDevice device)
@@ -572,7 +584,7 @@ internal sealed class MainForm : Form
     {
         if (!Visible) return;
         var watchdog = _app.Supervisor?.Watchdog.Status;
-        var stream = _app.Supervisor?.Stream.Snapshot;
+        var stream = _app.Stream;
         var sleepAt = _app.Supervisor?.IdleSleep.SleepAt;
         var handhelds = _app.Settings.Current.Devices.Count;
 
@@ -589,12 +601,11 @@ internal sealed class MainForm : Form
             _stage.SetState($"{paused.Name} is paused", "Nobody is watching. Resume it from the handheld, or force close it there.", Theme.Accent, false);
         else if (watchdog?.ApolloReady == true)
             _stage.SetState("Ready to stream", ReadyDetail(watchdog.ServerInfo?.AppVersion, handhelds), Theme.Secondary, false);
-        else if (watchdog?.Health == WatchdogHealth.Missing)
-            _stage.SetState("Apollo isn't installed", "Install Apollo on this PC, then PocketHub picks it up on its own.", Theme.Warning, false);
-        else if (watchdog?.Health == WatchdogHealth.Recovering)
-            _stage.SetState("Restarting Apollo", "Apollo stopped answering, so PocketHub is starting it again.", Theme.Accent, false);
-        else
-            _stage.SetState("Apollo isn't answering", "Apollo: " + _app.ApolloText(), Theme.Warning, false);
+        else if (watchdog is not null)
+        {
+            var problem = ApolloProblem.Of(watchdog);
+            _stage.SetState(problem.Headline, problem.Detail, problem.Passing ? Theme.Accent : Theme.Warning, false);
+        }
 
         _stage.SetSleep(sleepAt is not null ? _app.AutoSleepText()
             : _app.Settings.Current.AutoSleep.Enabled ? $"Sleeps {_app.AutoSleepText()}" : "Auto-sleep is off", sleepAt is not null);
@@ -626,7 +637,7 @@ internal sealed class MainForm : Form
         : $"{(int)span.TotalHours} h {span.Minutes} min";
 
     /// <summary>Shows the box art of the game on the PC, from the library the handhelds browse, read off the UI thread.</summary>
-    private void RefreshArt(StreamSnapshot? stream)
+    private void RefreshArt(StatusStream? stream)
     {
         var library = _app.Library;
         var cover = stream?.Game is { } game && library is not null ? FindGame(library.Current, game)?.Cover : null;
@@ -679,6 +690,23 @@ internal sealed class MainForm : Form
     }
 
     // ---------- Actions ----------
+
+    /// <summary>Copies UpSnap's password and says so on the button. Another program can be holding the clipboard.</summary>
+    private async Task CopyPasswordAsync()
+    {
+        try
+        {
+            Clipboard.SetText(_app.Settings.Current.SolCompat.Password);
+        }
+        catch (ExternalException)
+        {
+            ShowError("Couldn't copy the password, because another program is using the clipboard. Try again.");
+            return;
+        }
+        _copyPassword.Text = "Copied";
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        if (!IsDisposed) _copyPassword.Text = "Copy password";
+    }
 
     private void ShowPairing()
     {
