@@ -17,6 +17,7 @@ public sealed class Pairing
     private string? _code;
     private DateTimeOffset _expiresAt;
     private int _attempts;
+    private PairingWindow _closedBecause = PairingWindow.Closed;
 
     public Pairing(SettingsStore settings, TimeProvider time)
     {
@@ -41,12 +42,26 @@ public sealed class Pairing
 
     public void Cancel()
     {
-        lock (_gate) _code = null;
+        lock (_gate)
+        {
+            _code = null;
+            _closedBecause = PairingWindow.Closed;
+        }
     }
 
-    public bool IsOpen
+    public bool IsOpen => Window == PairingWindow.Open;
+
+    /// <summary>Whether the code that was shown last still works, and if not, why.</summary>
+    public PairingWindow Window
     {
-        get { lock (_gate) return _code is not null && _time.GetUtcNow() < _expiresAt; }
+        get
+        {
+            lock (_gate)
+            {
+                if (_code is null) return _closedBecause;
+                return _time.GetUtcNow() < _expiresAt ? PairingWindow.Open : PairingWindow.Expired;
+            }
+        }
     }
 
     public PairResult TryPair(string? code, string? deviceName)
@@ -57,15 +72,21 @@ public sealed class Pairing
         {
             if (_code is null || _time.GetUtcNow() >= _expiresAt)
             {
+                if (_code is not null) _closedBecause = PairingWindow.Expired;
                 _code = null;
                 return PairResult.NotOpen;
             }
             if (code is null || !Secrets.FixedTimeEquals(code.Trim(), _code))
             {
-                if (++_attempts >= MaxAttempts) _code = null;
+                if (++_attempts >= MaxAttempts)
+                {
+                    _code = null;
+                    _closedBecause = PairingWindow.TooManyWrongCodes;
+                }
                 return PairResult.WrongCode;
             }
             _code = null;
+            _closedBecause = PairingWindow.Closed;
 
             token = Secrets.NewToken();
             device = new PairedDevice
@@ -122,3 +143,12 @@ public sealed record PairResult(PairOutcome Outcome, PairedDevice? Device = null
 }
 
 public enum PairOutcome { Paired, NotOpen, WrongCode }
+
+public enum PairingWindow
+{
+    /// <summary>No code is shown, or it was used.</summary>
+    Closed,
+    Open,
+    Expired,
+    TooManyWrongCodes,
+}

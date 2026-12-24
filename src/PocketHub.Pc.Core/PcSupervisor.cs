@@ -29,7 +29,7 @@ public sealed class PcSupervisor : BackgroundService
     private readonly object _gate = new();
     private ITimer? _pendingSleep;
     private SleepReason? _pendingReason;
-    private DateTimeOffset? _warnedFor;
+    private bool _warned;
     private readonly DownloadMonitor? _downloads;
     /// <summary>When the PC woke, while nobody has used or streamed from it since. Null otherwise.</summary>
     private DateTimeOffset? _unusedSince;
@@ -79,6 +79,9 @@ public sealed class PcSupervisor : BackgroundService
     /// <summary>Raised just before the PC is put to sleep.</summary>
     public event Action<SleepReason>? Sleeping;
 
+    /// <summary>Raised when Windows refused to sleep, with who asked. An idle PC tries again after the idle time.</summary>
+    public event Action<SleepReason>? SleepFailed;
+
     /// <summary>Raised when Apollo was started or restarted by the watchdog.</summary>
     public event Action<WatchdogAction>? ApolloRecovered;
 
@@ -117,7 +120,7 @@ public sealed class PcSupervisor : BackgroundService
         Stream.ClearLastEnded();
         _unusedSince = null;
         IdleSleep = new IdleSleepState(IdleSleepDecision.None, null);
-        _warnedFor = null;
+        _warned = false;
         if (!armed) return false;
         _log.LogInformation("Idle sleep cancelled from the {By}", by);
         IdleSleepCancelled?.Invoke(by);
@@ -187,6 +190,9 @@ public sealed class PcSupervisor : BackgroundService
         catch (Exception e)
         {
             _log.LogError(e, "Windows refused to sleep");
+            // Nobody is there to ask again.
+            if (reason == SleepReason.Idle) _unusedSince = _time.GetUtcNow();
+            SleepFailed?.Invoke(reason);
         }
     }
 
@@ -265,12 +271,17 @@ public sealed class PcSupervisor : BackgroundService
         IdleSleep = state;
         switch (state.Decision)
         {
-            case IdleSleepDecision.Warn when state.SleepAt != _warnedFor:
-                _warnedFor = state.SleepAt;
+            // Once per countdown. The time itself moves by a few milliseconds with every check, because Windows only
+            // updates its input clock every 10 to 16 ms.
+            case IdleSleepDecision.Warn when !_warned:
+                _warned = true;
                 IdleSleepWarning?.Invoke(state.SleepAt!.Value);
                 break;
+            case IdleSleepDecision.None:
+                _warned = false;
+                break;
             case IdleSleepDecision.Sleep:
-                _warnedFor = null;
+                _warned = false;
                 RequestSleep(SleepReason.Idle);
                 break;
         }

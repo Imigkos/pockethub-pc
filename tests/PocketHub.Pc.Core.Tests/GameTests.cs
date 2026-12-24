@@ -565,6 +565,20 @@ public sealed class GameApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Kill_says_so_when_only_apollo_closed_the_game()
+    {
+        _app.Services.GetRequiredService<StreamTracker>().Apply(ApolloEvent.Start, new StreamGame("UUID-1", "Hades"), "Pocket Max");
+        _processes.Alive.Add(42);
+        _processes.KillWorks = false;
+        _processes.Front = new GameProcess(42, "Hades", _time.GetUtcNow(), @"D:\Games\Hades.exe");
+
+        var body = await (await Send(HttpMethod.Post, "/v1/games/kill")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(body.GetProperty("killed").GetBoolean());
+        Assert.True(body.GetProperty("apolloClosed").GetBoolean());
+        Assert.Equal("Windows didn't let PocketHub end Hades.", body.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public async Task Kill_with_nothing_running_is_a_conflict()
     {
         var response = await Send(HttpMethod.Post, "/v1/games/kill");
